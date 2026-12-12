@@ -1,6 +1,9 @@
 /**
- * SUGOINATOR - UI Controller & Keyboard Router
- * Decoupled from Web Audio internals; interacts strictly via SugoinatorEngine API.
+ * SUGOINATOR v2.0 LITE — UI Controller, Chord Engine, Auto-Arp & Zero-Stuck-Note Keyboard
+ * - Ignores e.repeat, tracks active note sources in Maps/Sets, releases all on blur/visibilitychange.
+ * - Chord Mode (Mono, Kawaii Maj7, Emo Min9, Power 5th) + Auto-Arp / Chaos (1/8, 1/16, 1/32).
+ * - 3 Momentary Arcade Pads (GLITCH 1/32, NIGHTCORE +12, LASER DIVE) + PANIC button.
+ * - Oscilloscope capped at 30fps on 280x64 canvas, active ONLY when voices are sounding.
  */
 (function (global) {
   "use strict";
@@ -8,14 +11,37 @@
   const { PRESETS, clonePatch } = global.SugoinatorPresets;
   const { SugoinatorEngine } = global.SugoinatorDSP;
 
-  let currentPresetKey = "pluck";
-  let currentPatch = clonePatch(currentPresetKey);
-  const engine = new SugoinatorEngine(currentPatch);
+  let currentPresetKey = "kawaiiPluck";
+  const engine = new SugoinatorEngine(clonePatch(currentPresetKey));
 
   let baseOctave = 3; // C3 = MIDI 48
-  const heldComputerKeys = new Set();
+  let chordMode = "mono";
+  let arpEnabled = false;
+  let arpRate = "1/16";
 
-  // Two-octave QWERTY mapping (starting from baseOctave * 12 + 12)
+  // Source tracking -> prevents stuck notes even when changing octave/chord mid-hold
+  const activeSources = new Map(); // sourceId -> number[] (MIDI notes)
+  const noteRefCount = new Map();  // midiNote -> active source count
+  const heldKeyCodes = new Set();
+
+  // Auto-Arp state
+  let arpTimer = null;
+  let arpStep = 0;
+  let currentArpMidi = null;
+
+  const CHORD_INTERVALS = {
+    mono: [0],
+    kawaii_maj7: [0, 4, 7, 11],
+    emo_min9: [0, 3, 7, 10, 14],
+    power_5th: [0, 7, 12]
+  };
+
+  const ARP_INTERVAL_MS = {
+    "1/8": 214,
+    "1/16": 107,
+    "1/32": 54
+  };
+
   const KEY_TO_SEMITONE = {
     KeyA: 0,  // C
     KeyW: 1,  // C#
@@ -37,12 +63,158 @@
     Quote: 17      // F+1
   };
 
+  /* ==================== NOTE & CHORD ENGINE ==================== */
+  function expandChord(rootMidi) {
+    const intervals = CHORD_INTERVALS[chordMode] || [0];
+    return intervals.map((iv) => Math.min(108, rootMidi + iv));
+  }
+
+  function incrementMidi(midi) {
+    const prev = noteRefCount.get(midi) || 0;
+    noteRefCount.set(midi, prev + 1);
+    if (prev === 0) {
+      engine.noteOn(midi, 0.88);
+    }
+  }
+
+  function decrementMidi(midi) {
+    const prev = noteRefCount.get(midi) || 0;
+    if (prev <= 1) {
+      noteRefCount.delete(midi);
+      engine.noteOff(midi);
+    } else {
+      noteRefCount.set(midi, prev - 1);
+    }
+  }
+
+  function triggerSourceOn(sourceId, rootMidi) {
+    if (activeSources.has(sourceId)) return;
+    const notes = expandChord(rootMidi);
+    activeSources.set(sourceId, notes);
+
+    if (arpEnabled) {
+      startOrUpdateArp();
+    } else {
+      for (const m of notes) incrementMidi(m);
+    }
+    refreshKeyboardHighlights();
+  }
+
+  function triggerSourceOff(sourceId) {
+    const notes = activeSources.get(sourceId);
+    if (!notes) return;
+    activeSources.delete(sourceId);
+
+    if (arpEnabled) {
+      if (activeSources.size === 0) {
+        stopArp();
+      }
+    } else {
+      for (const m of notes) decrementMidi(m);
+    }
+    refreshKeyboardHighlights();
+  }
+
+  function startOrUpdateArp() {
+    if (arpTimer !== null) return;
+    arpStep = 0;
+
+    const tick = () => {
+      if (!arpEnabled || activeSources.size === 0) {
+        stopArp();
+        return;
+      }
+
+      if (currentArpMidi !== null) {
+        engine.noteOff(currentArpMidi);
+        currentArpMidi = null;
+      }
+
+      // Collect unique held notes
+      const poolSet = new Set();
+      for (const notes of activeSources.values()) {
+        for (const n of notes) poolSet.add(n);
+      }
+      const pool = Array.from(poolSet).sort((a, b) => a - b);
+      if (pool.length === 0) {
+        stopArp();
+        return;
+      }
+
+      const baseNote = pool[arpStep % pool.length];
+      // Automatic Digicore / Chaos octave jump pattern (+0, +12, +24)
+      const octCycle = [0, 12, 0, 24, 12, 0, 12, 24];
+      const chaosJump = octCycle[arpStep % octCycle.length];
+      const nextMidi = Math.min(108, baseNote + chaosJump);
+
+      currentArpMidi = nextMidi;
+      engine.noteOn(nextMidi, 0.92);
+      arpStep++;
+      refreshKeyboardHighlights();
+    };
+
+    tick();
+    arpTimer = setInterval(tick, ARP_INTERVAL_MS[arpRate] || 107);
+  }
+
+  function stopArp() {
+    if (arpTimer !== null) {
+      clearInterval(arpTimer);
+      arpTimer = null;
+    }
+    if (currentArpMidi !== null) {
+      engine.noteOff(currentArpMidi);
+      currentArpMidi = null;
+    }
+    arpStep = 0;
+  }
+
+  function fullPanicReset() {
+    stopArp();
+    activeSources.clear();
+    noteRefCount.clear();
+    heldKeyCodes.clear();
+
+    // Release all momentary arcade pads
+    ["glitch", "nightcore", "laser"].forEach((pad) => {
+      engine.setMomentaryPad(pad, false);
+    });
+    document.querySelectorAll(".arcade-pad").forEach((el) => el.classList.remove("active"));
+
+    engine.panic();
+    refreshKeyboardHighlights();
+  }
+
+  function refreshKeyboardHighlights() {
+    const activeSemis = new Set();
+    const baseMidi = (baseOctave + 1) * 12;
+
+    for (const notes of activeSources.values()) {
+      for (const m of notes) {
+        const semi = m - baseMidi;
+        if (semi >= 0 && semi < 24) activeSemis.add(semi);
+      }
+    }
+    if (currentArpMidi !== null) {
+      const semi = (currentArpMidi - baseMidi) % 24;
+      if (semi >= 0) activeSemis.add(semi);
+    }
+
+    document.querySelectorAll("#pianoKeyboard [data-semi]").forEach((el) => {
+      const semi = Number(el.dataset.semi);
+      el.classList.toggle("active", activeSemis.has(semi));
+    });
+  }
+
+  /* ==================== PARAMETER HELPERS & WAVEFORM PREVIEWS ==================== */
   function getNestedValue(obj, path) {
     return path.split(".").reduce((acc, k) => (acc ? acc[k] : undefined), obj);
   }
 
   function formatValue(val, unit, step) {
     if (unit === "%") return `${Math.round(val * 100)}%`;
+    if (unit === "ms") return `${Math.round(val * 1000)}ms`;
+    if (unit === "dB") return `${Number(val).toFixed(1)}dB`;
     if (unit === "Hz") {
       return val >= 1000 ? `${(val / 1000).toFixed(1)}k` : `${Math.round(val)}Hz`;
     }
@@ -71,175 +243,86 @@
     return raw;
   }
 
-  /* ==================== GRAPHICAL WAVEFORM RENDERERS ==================== */
   function evalWaveSample(type, phase01) {
     const p = ((phase01 % 1) + 1) % 1;
-    switch (type) {
-      case "square":
-        return p < 0.5 ? 0.85 : -0.85;
-      case "triangle":
-        return p < 0.25
-          ? p * 4
-          : p < 0.75
-          ? 2 - p * 4
-          : p * 4 - 4;
-      case "sawtooth":
-        return 2 * p - 1;
-      case "sine":
-      default:
-        return Math.sin(p * Math.PI * 2);
-    }
+    if (type === "square") return p < 0.5 ? 0.85 : -0.85;
+    if (type === "triangle") return p < 0.25 ? p * 4 : p < 0.75 ? 2 - p * 4 : p * 4 - 4;
+    if (type === "sawtooth") return 2 * p - 1;
+    return Math.sin(p * Math.PI * 2);
   }
 
-  function drawGrid(ctx2d, w, h) {
-    ctx2d.clearRect(0, 0, w, h);
+  function renderWavePreviews() {
+    const oscCanvas = document.getElementById("oscWaveCanvas");
+    if (oscCanvas && !document.getElementById("advPanel").classList.contains("hidden")) {
+      const ctx2d = oscCanvas.getContext("2d");
+      const w = oscCanvas.width;
+      const h = oscCanvas.height;
+      const osc = engine.patch.osc;
 
-    // Subtle vertical & horizontal Y2K grid
-    ctx2d.strokeStyle = "rgba(0, 240, 255, 0.08)";
-    ctx2d.lineWidth = 1;
-    for (let gx = 1; gx < 4; gx++) {
-      const x = (w / 4) * gx;
+      ctx2d.clearRect(0, 0, w, h);
+      ctx2d.strokeStyle = "rgba(255,255,255,0.12)";
+      ctx2d.lineWidth = 1;
       ctx2d.beginPath();
-      ctx2d.moveTo(x, 0);
-      ctx2d.lineTo(x, h);
+      ctx2d.moveTo(0, h / 2);
+      ctx2d.lineTo(w, h / 2);
       ctx2d.stroke();
-    }
 
-    // Center 0V axis
-    ctx2d.strokeStyle = "rgba(255, 255, 255, 0.14)";
-    ctx2d.beginPath();
-    ctx2d.moveTo(0, h / 2);
-    ctx2d.lineTo(w, h / 2);
-    ctx2d.stroke();
-  }
-
-  function renderOscWaveformPreview() {
-    const canvas = document.getElementById("oscWaveCanvas");
-    if (!canvas) return;
-    const ctx2d = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
-    const osc = engine.patch.osc;
-
-    drawGrid(ctx2d, w, h);
-
-    const cycles = 2;
-    const padY = 6;
-    const amp = (h / 2) - padY;
-
-    // 1. Sub Oscillator trace (1 octave lower -> half frequency = 1 cycle, scaled by subLevel)
-    if (osc.subLevel > 0.01) {
-      ctx2d.save();
-      ctx2d.strokeStyle = "rgba(255, 42, 133, 0.85)";
-      ctx2d.lineWidth = 1.6;
-      ctx2d.setLineDash([4, 3]);
-      ctx2d.beginPath();
-      for (let x = 0; x <= w; x++) {
-        const phase = (x / w) * (cycles * 0.5);
-        const sample = evalWaveSample(osc.subWaveform, phase) * osc.subLevel;
-        const y = h / 2 - sample * amp;
-        if (x === 0) ctx2d.moveTo(x, y);
-        else ctx2d.lineTo(x, y);
-      }
-      ctx2d.stroke();
-      ctx2d.restore();
-    }
-
-    // 2. Unison detuned ghost traces (visualizes unisonVoices + unisonDetune)
-    const voices = Math.max(1, Math.min(5, Math.round(osc.unisonVoices)));
-    if (voices > 1) {
-      const spread = (osc.unisonDetune / 100) * 0.22;
-      ctx2d.strokeStyle = "rgba(0, 240, 255, 0.28)";
-      ctx2d.lineWidth = 1.1;
-      for (let v = 0; v < voices; v++) {
-        const normPos = (v / (voices - 1)) * 2 - 1;
-        if (Math.abs(normPos) < 0.01) continue;
-        const phaseOffset = normPos * spread;
+      const amp = (h / 2) - 5;
+      if (osc.subLevel > 0.01) {
+        ctx2d.strokeStyle = "#ff2a85";
+        ctx2d.lineWidth = 1.4;
         ctx2d.beginPath();
-        for (let x = 0; x <= w; x++) {
-          const phase = (x / w) * cycles + phaseOffset;
-          const sample = evalWaveSample(osc.waveform, phase);
-          const y = h / 2 - sample * amp * 0.92;
+        for (let x = 0; x <= w; x += 2) {
+          const s = evalWaveSample(osc.subWaveform, x / w) * osc.subLevel;
+          const y = h / 2 - s * amp;
           if (x === 0) ctx2d.moveTo(x, y);
           else ctx2d.lineTo(x, y);
         }
         ctx2d.stroke();
       }
+
+      ctx2d.strokeStyle = "#00f0ff";
+      ctx2d.lineWidth = 2;
+      ctx2d.beginPath();
+      for (let x = 0; x <= w; x += 2) {
+        const s = evalWaveSample(osc.waveform, (x / w) * 2);
+        const y = h / 2 - s * amp;
+        if (x === 0) ctx2d.moveTo(x, y);
+        else ctx2d.lineTo(x, y);
+      }
+      ctx2d.stroke();
+
+      document.getElementById("oscWaveLabel").textContent =
+        `OSC: ${osc.waveform.toUpperCase()} (${osc.unisonVoices}v)`;
+      document.getElementById("subWaveLabel").textContent =
+        `SUB: ${osc.subWaveform.toUpperCase()} (${Math.round(osc.subLevel * 100)}%)`;
     }
 
-    // 3. Primary Oscillator Waveform trace
-    ctx2d.strokeStyle = "#00f0ff";
-    ctx2d.lineWidth = 2.2;
-    ctx2d.shadowColor = "rgba(0, 240, 255, 0.65)";
-    ctx2d.shadowBlur = 6;
-    ctx2d.beginPath();
-    for (let x = 0; x <= w; x++) {
-      const phase = (x / w) * cycles;
-      const sample = evalWaveSample(osc.waveform, phase);
-      const y = h / 2 - sample * amp;
-      if (x === 0) ctx2d.moveTo(x, y);
-      else ctx2d.lineTo(x, y);
+    const lfoCanvas = document.getElementById("lfoWaveCanvas");
+    if (lfoCanvas && !document.getElementById("advPanel").classList.contains("hidden")) {
+      const ctx2d = lfoCanvas.getContext("2d");
+      const w = lfoCanvas.width;
+      const h = lfoCanvas.height;
+      const lfo = engine.patch.lfo;
+
+      ctx2d.clearRect(0, 0, w, h);
+      ctx2d.strokeStyle = "#b8ff00";
+      ctx2d.lineWidth = 2;
+      ctx2d.beginPath();
+      for (let x = 0; x <= w; x += 2) {
+        const s = evalWaveSample(lfo.shape, (x / w) * 2);
+        const y = h / 2 - s * ((h / 2) - 4);
+        if (x === 0) ctx2d.moveTo(x, y);
+        else ctx2d.lineTo(x, y);
+      }
+      ctx2d.stroke();
+
+      document.getElementById("lfoWaveLabel").textContent =
+        `LFO: ${lfo.shape.toUpperCase()} • ${Number(lfo.rate).toFixed(1)}Hz`;
     }
-    ctx2d.stroke();
-    ctx2d.shadowBlur = 0;
-
-    // Update legend text
-    const oscLabel = document.getElementById("oscWaveLabel");
-    const subLabel = document.getElementById("subWaveLabel");
-    if (oscLabel) {
-      oscLabel.textContent = `OSC: ${osc.waveform.toUpperCase()} (${voices}v)`;
-    }
-    if (subLabel) {
-      subLabel.textContent = `SUB: ${osc.subWaveform.toUpperCase()} (${Math.round(osc.subLevel * 100)}%)`;
-    }
-  }
-
-  function renderLfoWaveformPreview() {
-    const canvas = document.getElementById("lfoWaveCanvas");
-    if (!canvas) return;
-    const ctx2d = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
-    const lfo = engine.patch.lfo;
-
-    drawGrid(ctx2d, w, h);
-
-    const cycles = 2;
-    const amp = (h / 2) - 5;
-
-    ctx2d.strokeStyle = "#b8ff00";
-    ctx2d.lineWidth = 2;
-    ctx2d.shadowColor = "rgba(184, 255, 0, 0.55)";
-    ctx2d.shadowBlur = 5;
-    ctx2d.beginPath();
-    for (let x = 0; x <= w; x++) {
-      const phase = (x / w) * cycles;
-      const sample = evalWaveSample(lfo.shape, phase);
-      const y = h / 2 - sample * amp;
-      if (x === 0) ctx2d.moveTo(x, y);
-      else ctx2d.lineTo(x, y);
-    }
-    ctx2d.stroke();
-    ctx2d.shadowBlur = 0;
-
-    const lfoLabel = document.getElementById("lfoWaveLabel");
-    if (lfoLabel) {
-      lfoLabel.textContent = `LFO: ${lfo.shape.toUpperCase()} • ${Number(lfo.rate).toFixed(1)}Hz`;
-    }
-  }
-
-  function renderWavePreviews() {
-    renderOscWaveformPreview();
-    renderLfoWaveformPreview();
-  }
-
-  function clearStuckNotes() {
-    heldComputerKeys.clear();
-    document.querySelectorAll(".key-white, .key-black").forEach((k) => k.classList.remove("active"));
   }
 
   function syncUIFromPatch() {
-    // Sync all rotary knobs
     document.querySelectorAll(".knob-control[data-param]").forEach((el) => {
       const path = el.dataset.param;
       const min = Number(el.dataset.min);
@@ -259,23 +342,21 @@
       if (readout) readout.textContent = formatValue(val, unit, step);
     });
 
-    // Sync select dropdowns
     document.querySelectorAll("select[data-param]").forEach((sel) => {
       const val = getNestedValue(engine.patch, sel.dataset.param);
       if (val !== undefined) sel.value = String(val);
     });
 
-    // Sync checkboxes
     document.querySelectorAll("input[type='checkbox'][data-param]").forEach((chk) => {
       const val = getNestedValue(engine.patch, chk.dataset.param);
       chk.checked = Boolean(val);
     });
 
-    // Refresh graphical waveform canvases
     renderWavePreviews();
   }
 
-  function setupKnobs() {
+  /* ==================== CONTROLS SETUP ==================== */
+  function setupKnobsAndControls() {
     document.querySelectorAll(".knob-control[data-param]").forEach((el) => {
       const path = el.dataset.param;
       const min = Number(el.dataset.min);
@@ -288,7 +369,7 @@
       let startNorm = 0;
 
       const onPointerMove = (e) => {
-        const sensitivity = e.shiftKey ? 450 : 160;
+        const sensitivity = e.shiftKey ? 420 : 150;
         const deltaNorm = (startY - e.clientY) / sensitivity;
         const newVal = normToValue(startNorm + deltaNorm, min, max, curve, step);
         engine.setParameter(path, newVal);
@@ -303,9 +384,7 @@
 
       el.addEventListener("pointerdown", (e) => {
         e.preventDefault();
-        if (document.activeElement && document.activeElement.blur) {
-          document.activeElement.blur();
-        }
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
         startY = e.clientY;
         const curVal = getNestedValue(engine.patch, path);
         startNorm = valueToNorm(curVal, min, max, curve);
@@ -335,7 +414,7 @@
     document.querySelectorAll("select[data-param]").forEach((sel) => {
       sel.addEventListener("change", () => {
         engine.setParameter(sel.dataset.param, sel.value);
-        sel.blur(); // Prevent select from stealing QWERTY keyboard focus
+        sel.blur();
         renderWavePreviews();
       });
     });
@@ -347,13 +426,12 @@
       });
     });
 
-    // Interactive click-to-cycle on graphical waveform canvases
+    // Click waveform canvas to cycle shape
     const oscCanvas = document.getElementById("oscWaveCanvas");
     if (oscCanvas) {
-      const oscWaves = ["sawtooth", "square", "triangle", "sine"];
+      const waves = ["sawtooth", "square", "triangle", "sine"];
       oscCanvas.addEventListener("click", () => {
-        const idx = oscWaves.indexOf(engine.patch.osc.waveform);
-        const next = oscWaves[(idx + 1) % oscWaves.length];
+        const next = waves[(waves.indexOf(engine.patch.osc.waveform) + 1) % waves.length];
         engine.setParameter("osc.waveform", next);
         syncUIFromPatch();
       });
@@ -361,34 +439,33 @@
 
     const lfoCanvas = document.getElementById("lfoWaveCanvas");
     if (lfoCanvas) {
-      const lfoShapes = ["sine", "triangle", "square", "sawtooth"];
+      const shapes = ["sine", "triangle", "square", "sawtooth"];
       lfoCanvas.addEventListener("click", () => {
-        const idx = lfoShapes.indexOf(engine.patch.lfo.shape);
-        const next = lfoShapes[(idx + 1) % lfoShapes.length];
+        const next = shapes[(shapes.indexOf(engine.patch.lfo.shape) + 1) % shapes.length];
         engine.setParameter("lfo.shape", next);
         syncUIFromPatch();
       });
     }
   }
 
-  function setupPresetsAndModes() {
+  function setupPresetsEasyAndPads() {
     const presetSelect = document.getElementById("presetSelect");
     Object.entries(PRESETS).forEach(([key, preset]) => {
       const opt = document.createElement("option");
       opt.value = key;
-      opt.textContent = `${preset.category.toUpperCase()} — ${preset.name}`;
+      opt.textContent = preset.name;
       presetSelect.appendChild(opt);
     });
 
     presetSelect.addEventListener("change", () => {
       currentPresetKey = presetSelect.value;
-      presetSelect.blur(); // Release focus immediately so QWERTY keyboard keeps working
-      engine.panic();
-      clearStuckNotes();
+      presetSelect.blur();
+      fullPanicReset();
       engine.loadPatch(clonePatch(currentPresetKey));
       syncUIFromPatch();
     });
 
+    // Mode toggle (EASY <-> ADVANCED)
     const easyBtn = document.getElementById("modeEasyBtn");
     const advBtn = document.getElementById("modeAdvBtn");
     const easyPanel = document.getElementById("easyPanel");
@@ -412,19 +489,84 @@
       syncUIFromPatch();
     });
 
+    // PANIC button
     const panicBtn = document.getElementById("panicBtn");
     panicBtn.addEventListener("click", () => {
       panicBtn.blur();
-      engine.panic();
-      clearStuckNotes();
+      fullPanicReset();
+    });
+
+    // Chord Mode selector
+    const chordSelect = document.getElementById("chordModeSelect");
+    chordSelect.addEventListener("change", () => {
+      chordMode = chordSelect.value;
+      chordSelect.blur();
+    });
+
+    // Auto-Arp / Chaos toggle & rate
+    const arpToggleBtn = document.getElementById("arpToggleBtn");
+    const arpRateSelect = document.getElementById("arpRateSelect");
+
+    arpToggleBtn.addEventListener("click", () => {
+      arpToggleBtn.blur();
+      arpEnabled = !arpEnabled;
+      arpToggleBtn.classList.toggle("active", arpEnabled);
+      arpToggleBtn.setAttribute("aria-pressed", String(arpEnabled));
+      arpToggleBtn.textContent = arpEnabled ? "ON" : "OFF";
+
+      // Reset sounding notes cleanly on toggle
+      stopArp();
+      for (const m of noteRefCount.keys()) engine.noteOff(m);
+      noteRefCount.clear();
+
+      if (arpEnabled && activeSources.size > 0) {
+        startOrUpdateArp();
+      } else if (!arpEnabled && activeSources.size > 0) {
+        for (const notes of activeSources.values()) {
+          for (const m of notes) incrementMidi(m);
+        }
+      }
+    });
+
+    arpRateSelect.addEventListener("change", () => {
+      arpRate = arpRateSelect.value;
+      arpRateSelect.blur();
+      if (arpEnabled && arpTimer !== null) {
+        stopArp();
+        startOrUpdateArp();
+      }
+    });
+
+    // 3 Momentary Arcade Pads (Pointer hold + release on pointerup/leave/cancel)
+    document.querySelectorAll(".arcade-pad[data-pad]").forEach((btn) => {
+      const padName = btn.dataset.pad;
+
+      const pressPad = (e) => {
+        e.preventDefault();
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        btn.classList.add("active");
+        engine.initAudio();
+        engine.setMomentaryPad(padName, true);
+      };
+
+      const releasePad = () => {
+        if (!btn.classList.contains("active")) return;
+        btn.classList.remove("active");
+        engine.setMomentaryPad(padName, false);
+      };
+
+      btn.addEventListener("pointerdown", pressPad);
+      btn.addEventListener("pointerup", releasePad);
+      btn.addEventListener("pointerleave", releasePad);
+      btn.addEventListener("pointercancel", releasePad);
     });
   }
 
+  /* ==================== PLAYABLE PIANO KEYBOARD ==================== */
   function buildKeyboard() {
     const container = document.getElementById("pianoKeyboard");
     container.innerHTML = "";
 
-    // 14 white keys (2 octaves: C to B x 2)
     const whiteSemitones = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21, 23];
     const blackDefs = [
       { semi: 1, leftPct: (1 / 14) * 100 },
@@ -445,47 +587,48 @@
       14: "L", 15: "P", 16: ";", 17: "'"
     };
 
-    let mouseDown = false;
-    const stopMouseSlide = () => { mouseDown = false; };
-    window.addEventListener("pointerup", stopMouseSlide);
-    window.addEventListener("pointercancel", stopMouseSlide);
+    let isPointerDown = false;
+    const releaseAllMouseKeys = () => {
+      isPointerDown = false;
+      for (const sourceId of Array.from(activeSources.keys())) {
+        if (sourceId.startsWith("mouse:")) {
+          triggerSourceOff(sourceId);
+        }
+      }
+    };
+
+    window.addEventListener("pointerup", releaseAllMouseKeys);
+    window.addEventListener("pointercancel", releaseAllMouseKeys);
 
     const bindKeyEvents = (el, semi) => {
-      const triggerOn = () => {
-        if (el.dataset.activeMidi) return;
+      const sourceId = `mouse:${semi}`;
+
+      const onEnterOrDown = () => {
         const midi = (baseOctave + 1) * 12 + semi;
-        el.dataset.activeMidi = String(midi);
-        el.classList.add("active");
-        engine.noteOn(midi, 0.88);
+        triggerSourceOn(sourceId, midi);
       };
-      const triggerOff = () => {
-        const rawMidi = el.dataset.activeMidi;
-        delete el.dataset.activeMidi;
-        el.classList.remove("active");
-        if (rawMidi !== undefined) {
-          engine.noteOff(Number(rawMidi));
-        }
+
+      const onLeaveOrUp = () => {
+        triggerSourceOff(sourceId);
       };
 
       el.addEventListener("pointerdown", (e) => {
         e.preventDefault();
-        if (document.activeElement && document.activeElement.blur) {
-          document.activeElement.blur();
-        }
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
         if (el.hasPointerCapture && el.hasPointerCapture(e.pointerId)) {
           el.releasePointerCapture(e.pointerId);
         }
-        mouseDown = true;
-        triggerOn();
+        isPointerDown = true;
+        onEnterOrDown();
       });
+
       el.addEventListener("pointerenter", () => {
-        if (mouseDown) triggerOn();
+        if (isPointerDown) onEnterOrDown();
       });
-      el.addEventListener("pointerleave", () => {
-        if (mouseDown) triggerOff();
-      });
-      el.addEventListener("pointerup", triggerOff);
-      el.addEventListener("pointercancel", triggerOff);
+
+      el.addEventListener("pointerleave", onLeaveOrUp);
+      el.addEventListener("pointerup", onLeaveOrUp);
+      el.addEventListener("pointercancel", onLeaveOrUp);
     };
 
     whiteSemitones.forEach((semi) => {
@@ -513,8 +656,7 @@
     const updateOctave = (delta) => {
       baseOctave = Math.max(1, Math.min(6, baseOctave + delta));
       octDisplay.textContent = `OCT ${baseOctave}`;
-      engine.panic();
-      clearStuckNotes();
+      refreshKeyboardHighlights();
     };
 
     const downBtn = document.getElementById("octaveDownBtn");
@@ -522,11 +664,17 @@
     downBtn.addEventListener("click", () => { downBtn.blur(); updateOctave(-1); });
     upBtn.addEventListener("click", () => { upBtn.blur(); updateOctave(1); });
 
-    // Prevent stuck keys if browser window loses focus
-    window.addEventListener("blur", () => {
-      engine.panic();
-      clearStuckNotes();
+    // Safety release on window blur or tab hide
+    window.addEventListener("blur", fullPanicReset);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) fullPanicReset();
     });
+
+    const PAD_SHORTCUTS = {
+      Digit1: { id: "padGlitch", name: "glitch" },
+      Digit2: { id: "padNightcore", name: "nightcore" },
+      Digit3: { id: "padLaser", name: "laser" }
+    };
 
     window.addEventListener("keydown", (e) => {
       if (e.repeat) return;
@@ -546,96 +694,123 @@
         return;
       }
 
-      if (e.code in KEY_TO_SEMITONE) {
-        e.preventDefault(); // Prevents <select> or <button> focus from hijacking notes
-        if (heldComputerKeys.has(e.code)) return;
+      if (e.code in PAD_SHORTCUTS && !heldKeyCodes.has(e.code)) {
+        e.preventDefault();
+        heldKeyCodes.add(e.code);
+        const padInfo = PAD_SHORTCUTS[e.code];
+        const btn = document.getElementById(padInfo.id);
+        if (btn) btn.classList.add("active");
+        engine.initAudio();
+        engine.setMomentaryPad(padInfo.name, true);
+        return;
+      }
 
-        heldComputerKeys.add(e.code);
+      if (e.code in KEY_TO_SEMITONE && !heldKeyCodes.has(e.code)) {
+        e.preventDefault();
+        heldKeyCodes.add(e.code);
         const semi = KEY_TO_SEMITONE[e.code];
         const midi = (baseOctave + 1) * 12 + semi;
-        engine.noteOn(midi, 0.9);
-
-        const domKey = document.querySelector(`[data-semi="${semi}"]`);
-        if (domKey) domKey.classList.add("active");
+        triggerSourceOn(`key:${e.code}`, midi);
       }
     });
 
     window.addEventListener("keyup", (e) => {
-      if (e.code in KEY_TO_SEMITONE) {
-        heldComputerKeys.delete(e.code);
-        const semi = KEY_TO_SEMITONE[e.code];
-        const midi = (baseOctave + 1) * 12 + semi;
-        engine.noteOff(midi);
+      heldKeyCodes.delete(e.code);
 
-        const domKey = document.querySelector(`[data-semi="${semi}"]`);
-        if (domKey) domKey.classList.remove("active");
+      if (e.code in PAD_SHORTCUTS) {
+        const padInfo = PAD_SHORTCUTS[e.code];
+        const btn = document.getElementById(padInfo.id);
+        if (btn) btn.classList.remove("active");
+        engine.setMomentaryPad(padInfo.name, false);
+        return;
+      }
+
+      if (e.code in KEY_TO_SEMITONE) {
+        triggerSourceOff(`key:${e.code}`);
       }
     });
   }
 
-  function startVisualizerLoop() {
+  /* ==================== ECO 30FPS OSCILLOSCOPE (ACTIVE-ONLY) ==================== */
+  function startEcoVisualizer() {
     const canvas = document.getElementById("scopeCanvas");
     const ctx2d = canvas.getContext("2d");
-    const buffer = new Uint8Array(512);
+    const buffer = new Uint8Array(256);
     const voiceBadge = document.getElementById("voiceCountDisplay");
     const limiterBadge = document.getElementById("limiterLed");
 
-    function render() {
-      engine.getWaveformData(buffer);
+    const FPS_INTERVAL = 1000 / 30; // Max 30fps
+    let lastRenderTime = 0;
+    let wasIdleDrawn = false;
+    let lastVoiceCount = -1;
+    let lastLimiting = false;
 
+    function drawFlatIdleLine() {
       ctx2d.clearRect(0, 0, canvas.width, canvas.height);
-
-      // Center zero-line
-      ctx2d.strokeStyle = "rgba(0, 240, 255, 0.14)";
-      ctx2d.lineWidth = 1;
+      ctx2d.strokeStyle = "rgba(0, 240, 255, 0.25)";
+      ctx2d.lineWidth = 1.5;
       ctx2d.beginPath();
       ctx2d.moveTo(0, canvas.height / 2);
       ctx2d.lineTo(canvas.width, canvas.height / 2);
       ctx2d.stroke();
+    }
 
-      // Neon waveform trace
-      const grad = ctx2d.createLinearGradient(0, 0, canvas.width, 0);
-      grad.addColorStop(0, "#ff2a85");
-      grad.addColorStop(0.5, "#00f0ff");
-      grad.addColorStop(1, "#b8ff00");
+    drawFlatIdleLine();
 
-      ctx2d.strokeStyle = grad;
-      ctx2d.lineWidth = 2.2;
+    function loop(now) {
+      requestAnimationFrame(loop);
+      if (now - lastRenderTime < FPS_INTERVAL) return;
+      lastRenderTime = now;
+
+      const activeCount = engine.getActiveVoiceCount();
+      if (activeCount !== lastVoiceCount) {
+        lastVoiceCount = activeCount;
+        voiceBadge.textContent = `POLY: ${activeCount}/6`;
+      }
+
+      const isLimiting = engine.getLimiterReduction() < -0.5;
+      if (isLimiting !== lastLimiting) {
+        lastLimiting = isLimiting;
+        limiterBadge.classList.toggle("limiting", isLimiting);
+        limiterBadge.textContent = isLimiting ? "LIMITER: ACTIVE" : "LIMITER: SAFE";
+      }
+
+      // Skip canvas drawing completely when no voices are active
+      if (activeCount === 0) {
+        if (!wasIdleDrawn) {
+          drawFlatIdleLine();
+          wasIdleDrawn = true;
+        }
+        return;
+      }
+
+      wasIdleDrawn = false;
+      engine.getWaveformData(buffer);
+
+      ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+      ctx2d.strokeStyle = "#00f0ff";
+      ctx2d.lineWidth = 2;
       ctx2d.beginPath();
 
       const sliceWidth = canvas.width / buffer.length;
       let x = 0;
       for (let i = 0; i < buffer.length; i++) {
-        const v = buffer[i] / 128.0;
-        const y = (v * canvas.height) / 2;
+        const y = ((buffer[i] / 128.0) * canvas.height) / 2;
         if (i === 0) ctx2d.moveTo(x, y);
         else ctx2d.lineTo(x, y);
         x += sliceWidth;
       }
       ctx2d.stroke();
-
-      // Telemetry updates
-      voiceBadge.textContent = `POLY: ${engine.getActiveVoiceCount()}/8`;
-      const reduction = engine.getLimiterReduction();
-      if (reduction < -0.5) {
-        limiterBadge.classList.add("limiting");
-        limiterBadge.textContent = `LIMIT: ${reduction.toFixed(1)}dB`;
-      } else {
-        limiterBadge.classList.remove("limiting");
-        limiterBadge.textContent = "SAFE LIMIT: OK";
-      }
-
-      requestAnimationFrame(render);
     }
 
-    requestAnimationFrame(render);
+    requestAnimationFrame(loop);
   }
 
   // Bootstrap
-  setupPresetsAndModes();
-  setupKnobs();
+  setupPresetsEasyAndPads();
+  setupKnobsAndControls();
   buildKeyboard();
   setupComputerKeyboard();
   syncUIFromPatch();
-  startVisualizerLoop();
+  startEcoVisualizer();
 })(window);
