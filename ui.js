@@ -1,9 +1,8 @@
 /**
- * SUGOINATOR v2.0 LITE — UI Controller, Chord Engine, Auto-Arp & Zero-Stuck-Note Keyboard
- * - Ignores e.repeat, tracks active note sources in Maps/Sets, releases all on blur/visibilitychange.
- * - Chord Mode (Mono, Kawaii Maj7, Emo Min9, Power 5th) + Auto-Arp / Chaos (1/8, 1/16, 1/32).
- * - 3 Momentary Arcade Pads (GLITCH 1/32, NIGHTCORE +12, LASER DIVE) + PANIC button.
- * - Oscilloscope capped at 30fps on 280x64 canvas, active ONLY when voices are sounding.
+ * SUGOINATOR — UI Controller, Chord Engine, Auto-Arp & Zero-Stuck-Note Keyboard
+ * - Collegato agli 8 preset Digicore/Hyperpop/Kawaii e alle macro principali (DESTROY, BRIGHT/FILTER, SPACE).
+ * - Ignora e.repeat, traccia tutte le sorgenti note in Map/Set e rilascia tutto su blur/visibilitychange.
+ * - Oscilloscopio eco a 30fps attivo solo quando ci sono voci che suonano.
  */
 (function (global) {
   "use strict";
@@ -11,7 +10,8 @@
   const { PRESETS, clonePatch } = global.SugoinatorPresets;
   const { SugoinatorEngine } = global.SugoinatorDSP;
 
-  let currentPresetKey = "kawaiiPluck";
+  const presetKeys = Object.keys(PRESETS);
+  let currentPresetKey = presetKeys[0];
   const engine = new SugoinatorEngine(clonePatch(currentPresetKey));
 
   let baseOctave = 3; // C3 = MIDI 48
@@ -19,12 +19,12 @@
   let arpEnabled = false;
   let arpRate = "1/16";
 
-  // Source tracking -> prevents stuck notes even when changing octave/chord mid-hold
+  // Tracciamento sorgenti attive -> zero note incastrate
   const activeSources = new Map(); // sourceId -> number[] (MIDI notes)
-  const noteRefCount = new Map();  // midiNote -> active source count
+  const noteRefCount = new Map();  // midiNote -> conteggio sorgenti attive
   const heldKeyCodes = new Set();
 
-  // Auto-Arp state
+  // Stato Auto-Arp
   let arpTimer = null;
   let arpStep = 0;
   let currentArpMidi = null;
@@ -65,15 +65,17 @@
 
   /* ==================== NOTE & CHORD ENGINE ==================== */
   function expandChord(rootMidi) {
+    if (engine.patch && engine.patch.mono) return [rootMidi];
     const intervals = CHORD_INTERVALS[chordMode] || [0];
     return intervals.map((iv) => Math.min(108, rootMidi + iv));
   }
 
-  function incrementMidi(midi) {
+  function incrementMidi(midi, chordSize = 1) {
     const prev = noteRefCount.get(midi) || 0;
     noteRefCount.set(midi, prev + 1);
     if (prev === 0) {
-      engine.noteOn(midi, 0.88);
+      const vel = chordSize > 1 ? 0.88 / Math.sqrt(chordSize) : 0.88;
+      engine.noteOn(midi, vel);
     }
   }
 
@@ -95,7 +97,7 @@
     if (arpEnabled) {
       startOrUpdateArp();
     } else {
-      for (const m of notes) incrementMidi(m);
+      for (const m of notes) incrementMidi(m, notes.length);
     }
     refreshKeyboardHighlights();
   }
@@ -130,7 +132,6 @@
         currentArpMidi = null;
       }
 
-      // Collect unique held notes
       const poolSet = new Set();
       for (const notes of activeSources.values()) {
         for (const n of notes) poolSet.add(n);
@@ -142,13 +143,12 @@
       }
 
       const baseNote = pool[arpStep % pool.length];
-      // Automatic Digicore / Chaos octave jump pattern (+0, +12, +24)
       const octCycle = [0, 12, 0, 24, 12, 0, 12, 24];
       const chaosJump = octCycle[arpStep % octCycle.length];
       const nextMidi = Math.min(108, baseNote + chaosJump);
 
       currentArpMidi = nextMidi;
-      engine.noteOn(nextMidi, 0.92);
+      engine.noteOn(nextMidi, 0.90);
       arpStep++;
       refreshKeyboardHighlights();
     };
@@ -175,7 +175,6 @@
     noteRefCount.clear();
     heldKeyCodes.clear();
 
-    // Release all momentary arcade pads
     ["glitch", "nightcore", "laser"].forEach((pad) => {
       engine.setMomentaryPad(pad, false);
     });
@@ -252,8 +251,11 @@
   }
 
   function renderWavePreviews() {
+    const advPanel = document.getElementById("advPanel");
+    if (!advPanel || advPanel.classList.contains("hidden")) return;
+
     const oscCanvas = document.getElementById("oscWaveCanvas");
-    if (oscCanvas && !document.getElementById("advPanel").classList.contains("hidden")) {
+    if (oscCanvas) {
       const ctx2d = oscCanvas.getContext("2d");
       const w = oscCanvas.width;
       const h = oscCanvas.height;
@@ -292,14 +294,14 @@
       }
       ctx2d.stroke();
 
-      document.getElementById("oscWaveLabel").textContent =
-        `OSC: ${osc.waveform.toUpperCase()} (${osc.unisonVoices}v)`;
-      document.getElementById("subWaveLabel").textContent =
-        `SUB: ${osc.subWaveform.toUpperCase()} (${Math.round(osc.subLevel * 100)}%)`;
+      const oscLbl = document.getElementById("oscWaveLabel");
+      const subLbl = document.getElementById("subWaveLabel");
+      if (oscLbl) oscLbl.textContent = `OSC: ${osc.waveform.toUpperCase()} (${osc.unisonVoices}v)`;
+      if (subLbl) subLbl.textContent = `SUB: ${osc.subWaveform.toUpperCase()} (${Math.round(osc.subLevel * 100)}%)`;
     }
 
     const lfoCanvas = document.getElementById("lfoWaveCanvas");
-    if (lfoCanvas && !document.getElementById("advPanel").classList.contains("hidden")) {
+    if (lfoCanvas) {
       const ctx2d = lfoCanvas.getContext("2d");
       const w = lfoCanvas.width;
       const h = lfoCanvas.height;
@@ -317,8 +319,8 @@
       }
       ctx2d.stroke();
 
-      document.getElementById("lfoWaveLabel").textContent =
-        `LFO: ${lfo.shape.toUpperCase()} • ${Number(lfo.rate).toFixed(1)}Hz`;
+      const lfoLbl = document.getElementById("lfoWaveLabel");
+      if (lfoLbl) lfoLbl.textContent = `LFO: ${lfo.shape.toUpperCase()} • ${Number(lfo.rate).toFixed(1)}Hz`;
     }
   }
 
@@ -387,7 +389,7 @@
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
         startY = e.clientY;
         const curVal = getNestedValue(engine.patch, path);
-        startNorm = valueToNorm(curVal, min, max, curve);
+        startNorm = valueToNorm(curVal !== undefined ? curVal : defVal, min, max, curve);
         el.classList.add("dragging");
         window.addEventListener("pointermove", onPointerMove);
         window.addEventListener("pointerup", onPointerUp);
@@ -396,7 +398,7 @@
       el.addEventListener("wheel", (e) => {
         e.preventDefault();
         const curVal = getNestedValue(engine.patch, path);
-        const curNorm = valueToNorm(curVal, min, max, curve);
+        const curNorm = valueToNorm(curVal !== undefined ? curVal : defVal, min, max, curve);
         const delta = e.deltaY < 0 ? 0.035 : -0.035;
         const newVal = normToValue(curNorm + delta, min, max, curve, step);
         engine.setParameter(path, newVal);
@@ -426,7 +428,6 @@
       });
     });
 
-    // Click waveform canvas to cycle shape
     const oscCanvas = document.getElementById("oscWaveCanvas");
     if (oscCanvas) {
       const waves = ["sawtooth", "square", "triangle", "sine"];
@@ -450,20 +451,24 @@
 
   function setupPresetsEasyAndPads() {
     const presetSelect = document.getElementById("presetSelect");
-    Object.entries(PRESETS).forEach(([key, preset]) => {
-      const opt = document.createElement("option");
-      opt.value = key;
-      opt.textContent = preset.name;
-      presetSelect.appendChild(opt);
-    });
+    if (presetSelect) {
+      presetSelect.innerHTML = "";
+      Object.entries(PRESETS).forEach(([key, preset]) => {
+        const opt = document.createElement("option");
+        opt.value = key;
+        opt.textContent = preset.name;
+        presetSelect.appendChild(opt);
+      });
+      presetSelect.value = currentPresetKey;
 
-    presetSelect.addEventListener("change", () => {
-      currentPresetKey = presetSelect.value;
-      presetSelect.blur();
-      fullPanicReset();
-      engine.loadPatch(clonePatch(currentPresetKey));
-      syncUIFromPatch();
-    });
+      presetSelect.addEventListener("change", () => {
+        currentPresetKey = presetSelect.value;
+        presetSelect.blur();
+        fullPanicReset();
+        engine.loadPatch(clonePatch(currentPresetKey));
+        syncUIFromPatch();
+      });
+    }
 
     // Mode toggle (EASY <-> ADVANCED)
     const easyBtn = document.getElementById("modeEasyBtn");
@@ -471,73 +476,80 @@
     const easyPanel = document.getElementById("easyPanel");
     const advPanel = document.getElementById("advPanel");
 
-    easyBtn.addEventListener("click", () => {
-      easyBtn.blur();
-      easyBtn.classList.add("active");
-      advBtn.classList.remove("active");
-      easyPanel.classList.remove("hidden");
-      advPanel.classList.add("hidden");
-      syncUIFromPatch();
-    });
+    if (easyBtn && advBtn && easyPanel && advPanel) {
+      easyBtn.addEventListener("click", () => {
+        easyBtn.blur();
+        easyBtn.classList.add("active");
+        advBtn.classList.remove("active");
+        easyPanel.classList.remove("hidden");
+        advPanel.classList.add("hidden");
+        syncUIFromPatch();
+      });
 
-    advBtn.addEventListener("click", () => {
-      advBtn.blur();
-      advBtn.classList.add("active");
-      easyBtn.classList.remove("active");
-      advPanel.classList.remove("hidden");
-      easyPanel.classList.add("hidden");
-      syncUIFromPatch();
-    });
+      advBtn.addEventListener("click", () => {
+        advBtn.blur();
+        advBtn.classList.add("active");
+        easyBtn.classList.remove("active");
+        advPanel.classList.remove("hidden");
+        easyPanel.classList.add("hidden");
+        syncUIFromPatch();
+      });
+    }
 
     // PANIC button
     const panicBtn = document.getElementById("panicBtn");
-    panicBtn.addEventListener("click", () => {
-      panicBtn.blur();
-      fullPanicReset();
-    });
+    if (panicBtn) {
+      panicBtn.addEventListener("click", () => {
+        panicBtn.blur();
+        fullPanicReset();
+      });
+    }
 
     // Chord Mode selector
     const chordSelect = document.getElementById("chordModeSelect");
-    chordSelect.addEventListener("change", () => {
-      chordMode = chordSelect.value;
-      chordSelect.blur();
-    });
+    if (chordSelect) {
+      chordSelect.addEventListener("change", () => {
+        chordMode = chordSelect.value;
+        chordSelect.blur();
+      });
+    }
 
     // Auto-Arp / Chaos toggle & rate
     const arpToggleBtn = document.getElementById("arpToggleBtn");
     const arpRateSelect = document.getElementById("arpRateSelect");
 
-    arpToggleBtn.addEventListener("click", () => {
-      arpToggleBtn.blur();
-      arpEnabled = !arpEnabled;
-      arpToggleBtn.classList.toggle("active", arpEnabled);
-      arpToggleBtn.setAttribute("aria-pressed", String(arpEnabled));
-      arpToggleBtn.textContent = arpEnabled ? "ON" : "OFF";
+    if (arpToggleBtn && arpRateSelect) {
+      arpToggleBtn.addEventListener("click", () => {
+        arpToggleBtn.blur();
+        arpEnabled = !arpEnabled;
+        arpToggleBtn.classList.toggle("active", arpEnabled);
+        arpToggleBtn.setAttribute("aria-pressed", String(arpEnabled));
+        arpToggleBtn.textContent = arpEnabled ? "ON" : "OFF";
 
-      // Reset sounding notes cleanly on toggle
-      stopArp();
-      for (const m of noteRefCount.keys()) engine.noteOff(m);
-      noteRefCount.clear();
-
-      if (arpEnabled && activeSources.size > 0) {
-        startOrUpdateArp();
-      } else if (!arpEnabled && activeSources.size > 0) {
-        for (const notes of activeSources.values()) {
-          for (const m of notes) incrementMidi(m);
-        }
-      }
-    });
-
-    arpRateSelect.addEventListener("change", () => {
-      arpRate = arpRateSelect.value;
-      arpRateSelect.blur();
-      if (arpEnabled && arpTimer !== null) {
         stopArp();
-        startOrUpdateArp();
-      }
-    });
+        for (const m of noteRefCount.keys()) engine.noteOff(m);
+        noteRefCount.clear();
 
-    // 3 Momentary Arcade Pads (Pointer hold + release on pointerup/leave/cancel)
+        if (arpEnabled && activeSources.size > 0) {
+          startOrUpdateArp();
+        } else if (!arpEnabled && activeSources.size > 0) {
+          for (const notes of activeSources.values()) {
+            for (const m of notes) incrementMidi(m, notes.length);
+          }
+        }
+      });
+
+      arpRateSelect.addEventListener("change", () => {
+        arpRate = arpRateSelect.value;
+        arpRateSelect.blur();
+        if (arpEnabled && arpTimer !== null) {
+          stopArp();
+          startOrUpdateArp();
+        }
+      });
+    }
+
+    // 3 Momentary Arcade Pads
     document.querySelectorAll(".arcade-pad[data-pad]").forEach((btn) => {
       const padName = btn.dataset.pad;
 
@@ -565,6 +577,7 @@
   /* ==================== PLAYABLE PIANO KEYBOARD ==================== */
   function buildKeyboard() {
     const container = document.getElementById("pianoKeyboard");
+    if (!container) return;
     container.innerHTML = "";
 
     const whiteSemitones = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21, 23];
@@ -655,16 +668,15 @@
     const octDisplay = document.getElementById("octaveDisplay");
     const updateOctave = (delta) => {
       baseOctave = Math.max(1, Math.min(6, baseOctave + delta));
-      octDisplay.textContent = `OCT ${baseOctave}`;
+      if (octDisplay) octDisplay.textContent = `OCT ${baseOctave}`;
       refreshKeyboardHighlights();
     };
 
     const downBtn = document.getElementById("octaveDownBtn");
     const upBtn = document.getElementById("octaveUpBtn");
-    downBtn.addEventListener("click", () => { downBtn.blur(); updateOctave(-1); });
-    upBtn.addEventListener("click", () => { upBtn.blur(); updateOctave(1); });
+    if (downBtn) downBtn.addEventListener("click", () => { downBtn.blur(); updateOctave(-1); });
+    if (upBtn) upBtn.addEventListener("click", () => { upBtn.blur(); updateOctave(1); });
 
-    // Safety release on window blur or tab hide
     window.addEventListener("blur", fullPanicReset);
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) fullPanicReset();
@@ -734,12 +746,13 @@
   /* ==================== ECO 30FPS OSCILLOSCOPE (ACTIVE-ONLY) ==================== */
   function startEcoVisualizer() {
     const canvas = document.getElementById("scopeCanvas");
+    if (!canvas) return;
     const ctx2d = canvas.getContext("2d");
     const buffer = new Uint8Array(256);
     const voiceBadge = document.getElementById("voiceCountDisplay");
     const limiterBadge = document.getElementById("limiterLed");
 
-    const FPS_INTERVAL = 1000 / 30; // Max 30fps
+    const FPS_INTERVAL = 1000 / 30;
     let lastRenderTime = 0;
     let wasIdleDrawn = false;
     let lastVoiceCount = -1;
@@ -763,19 +776,18 @@
       lastRenderTime = now;
 
       const activeCount = engine.getActiveVoiceCount();
-      if (activeCount !== lastVoiceCount) {
+      if (voiceBadge && activeCount !== lastVoiceCount) {
         lastVoiceCount = activeCount;
         voiceBadge.textContent = `POLY: ${activeCount}/6`;
       }
 
       const isLimiting = engine.getLimiterReduction() < -0.5;
-      if (isLimiting !== lastLimiting) {
+      if (limiterBadge && isLimiting !== lastLimiting) {
         lastLimiting = isLimiting;
         limiterBadge.classList.toggle("limiting", isLimiting);
         limiterBadge.textContent = isLimiting ? "LIMITER: ACTIVE" : "LIMITER: SAFE";
       }
 
-      // Skip canvas drawing completely when no voices are active
       if (activeCount === 0) {
         if (!wasIdleDrawn) {
           drawFlatIdleLine();
