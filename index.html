@@ -110,6 +110,16 @@
               <span>MONO</span>
             </label>
           </div>
+
+          <!-- GRAPHICAL WAVEFORM DISPLAY (OSC + SUB + UNISON) -->
+          <div class="wave-preview-box" title="Clicca per cambiare forma d'onda OSC">
+            <canvas id="oscWaveCanvas" width="280" height="58"></canvas>
+            <div class="wave-legend">
+              <span class="leg-osc" id="oscWaveLabel">OSC: SAW (3v)</span>
+              <span class="leg-sub" id="subWaveLabel">SUB: SINE (35%)</span>
+            </div>
+          </div>
+
           <div class="knob-row">
             <div class="knob-control knob-sm" data-param="osc.unisonVoices" data-min="1" data-max="5" data-step="1" data-curve="linear" data-default="3" data-unit="v">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
@@ -214,6 +224,15 @@
               <option value="sawtooth">SAW</option>
             </select>
           </div>
+
+          <!-- GRAPHICAL LFO SHAPE DISPLAY -->
+          <div class="wave-preview-box wave-preview-sm" title="Clicca per cambiare forma LFO">
+            <canvas id="lfoWaveCanvas" width="280" height="44"></canvas>
+            <div class="wave-legend">
+              <span class="leg-lfo" id="lfoWaveLabel">LFO: SINE • 5.0Hz</span>
+            </div>
+          </div>
+
           <div class="knob-row">
             <div class="knob-control knob-sm" data-param="lfo.rate" data-min="0.1" data-max="25" data-curve="log" data-default="4.5" data-unit="Hz">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
