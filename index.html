@@ -3,20 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SUGOINATOR // Hyperpop &amp; Digicore Poly-Synth</title>
+  <title>SUGOINATOR // Digicore &amp; Hyperpop Poly-Synth</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div class="y2k-bg-grid"></div>
-
   <main class="synth-chassis">
     <!-- TOP HEADER BAR -->
     <header class="top-bar">
       <div class="brand-cluster">
-        <div class="logo-badge">★ SUGOINATOR <span class="ver">v1.0</span></div>
+        <div class="logo-badge">★ SUGOINATOR <span class="ver">v2.0 LITE</span></div>
         <div class="status-pills">
-          <span class="pill" id="voiceCountDisplay">POLY: 0/8</span>
-          <span class="pill pill-safe" id="limiterLed">SAFE LIMIT: OK</span>
+          <span class="pill" id="voiceCountDisplay">POLY: 0/6</span>
+          <span class="pill pill-safe" id="limiterLed">LIMITER: SAFE</span>
         </div>
       </div>
 
@@ -30,13 +28,43 @@
           <button id="modeEasyBtn" class="mode-btn active" type="button">EASY</button>
           <button id="modeAdvBtn" class="mode-btn" type="button">ADVANCED</button>
         </div>
-        <button id="panicBtn" class="panic-btn" type="button" title="Stop all notes (Panic)">PANIC</button>
+        <button id="panicBtn" class="panic-btn" type="button" title="Interrompi subito tutti i suoni (PANIC)">PANIC</button>
       </div>
     </header>
 
     <!-- VISUALIZER & MASTER STRIP -->
     <section class="scope-strip">
-      <canvas id="scopeCanvas" width="640" height="72"></canvas>
+      <div class="scope-box">
+        <canvas id="scopeCanvas" width="280" height="64"></canvas>
+        <span class="scope-tag">MASTER SCOPE // 30FPS ECO</span>
+      </div>
+
+      <div class="performance-quickbar">
+        <!-- CHORD MODE -->
+        <div class="perf-group">
+          <label for="chordModeSelect" class="micro-label">CHORD MODE</label>
+          <select id="chordModeSelect" class="y2k-select">
+            <option value="mono">Mono (1 Note)</option>
+            <option value="kawaii_maj7">Kawaii Maj7</option>
+            <option value="emo_min9">Emo Min9</option>
+            <option value="power_5th">Power 5th</option>
+          </select>
+        </div>
+
+        <!-- AUTO-ARP / CHAOS -->
+        <div class="perf-group">
+          <span class="micro-label">AUTO-ARP / CHAOS</span>
+          <div class="arp-row">
+            <button id="arpToggleBtn" class="toggle-btn" type="button" aria-pressed="false">OFF</button>
+            <select id="arpRateSelect" class="y2k-select-sm" aria-label="Velocità Arpeggiatore">
+              <option value="1/8">1/8</option>
+              <option value="1/16" selected>1/16</option>
+              <option value="1/32">1/32</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
       <div class="master-box">
         <div class="knob-control knob-sm" data-param="master.volume" data-min="0" data-max="0.85" data-curve="linear" data-default="0.78" data-unit="%">
           <div class="knob-dial"><div class="knob-indicator"></div></div>
@@ -46,12 +74,13 @@
       </div>
     </section>
 
-    <!-- EASY MODE PANEL (DEFAULT) -->
+    <!-- EASY MODE PANEL (DEFAULT: "APRI E BOOM") -->
     <section id="easyPanel" class="panel-easy">
       <div class="macro-header">
-        <span class="deco-tag">✦ HYPER-MACRO ENGINE ✦</span>
-        <span class="deco-sub">Real-time multi-parameter morphing</span>
+        <span class="deco-tag">✦ HYPER-MACROS &amp; ARCADE FX PADS ✦</span>
+        <span class="deco-sub">Premi un tasto e tieni premuti i pad arcade mentre suoni</span>
       </div>
+
       <div class="macro-grid">
         <div class="knob-control knob-macro" data-param="macros.vibe" data-min="0" data-max="1" data-curve="linear" data-default="0.45" data-unit="%">
           <div class="knob-dial"><div class="knob-indicator"></div></div>
@@ -79,18 +108,36 @@
 
         <div class="knob-control knob-macro" data-param="macros.space" data-min="0" data-max="1" data-curve="linear" data-default="0.40" data-unit="%">
           <div class="knob-dial"><div class="knob-indicator"></div></div>
-          <span class="knob-label">SPACE</span>
+          <span class="knob-label">SPACE / AIR</span>
           <span class="knob-value">40%</span>
         </div>
+      </div>
+
+      <!-- 3 MOMENTARY ARCADE PADS -->
+      <div class="arcade-pads-row" role="group" aria-label="Arcade Momentary Performance Pads">
+        <button id="padGlitch" class="arcade-pad pad-pink" type="button" data-pad="glitch">
+          <span class="pad-title">GLITCH 1/32</span>
+          <span class="pad-sub">HOLD // STUTTER GATE</span>
+        </button>
+
+        <button id="padNightcore" class="arcade-pad pad-cyan" type="button" data-pad="nightcore">
+          <span class="pad-title">NIGHTCORE +12</span>
+          <span class="pad-sub">HOLD // +1 OCT SHIFT</span>
+        </button>
+
+        <button id="padLaser" class="arcade-pad pad-lime" type="button" data-pad="laser">
+          <span class="pad-title">LASER DIVE</span>
+          <span class="pad-sub">HOLD // RAPID PITCH DROP</span>
+        </button>
       </div>
     </section>
 
     <!-- ADVANCED MODE PANEL (EXPANDABLE) -->
     <section id="advPanel" class="panel-advanced hidden">
       <div class="adv-grid">
-        <!-- MODULE 1: OSCILLATORS & UNISON -->
+        <!-- MODULE 1: OSCILLATORS & PITCH ENVELOPE -->
         <div class="dsp-module">
-          <div class="module-title">01 // OSC &amp; UNISON</div>
+          <div class="module-title">01 // OSC, UNISON &amp; PITCH ENV</div>
           <div class="select-row">
             <label class="micro-label">WAVE</label>
             <select class="y2k-select-sm" data-param="osc.waveform">
@@ -111,9 +158,8 @@
             </label>
           </div>
 
-          <!-- GRAPHICAL WAVEFORM DISPLAY (OSC + SUB + UNISON) -->
           <div class="wave-preview-box" title="Clicca per cambiare forma d'onda OSC">
-            <canvas id="oscWaveCanvas" width="280" height="58"></canvas>
+            <canvas id="oscWaveCanvas" width="260" height="48"></canvas>
             <div class="wave-legend">
               <span class="leg-osc" id="oscWaveLabel">OSC: SAW (3v)</span>
               <span class="leg-sub" id="subWaveLabel">SUB: SINE (35%)</span>
@@ -121,12 +167,12 @@
           </div>
 
           <div class="knob-row">
-            <div class="knob-control knob-sm" data-param="osc.unisonVoices" data-min="1" data-max="5" data-step="1" data-curve="linear" data-default="3" data-unit="v">
+            <div class="knob-control knob-sm" data-param="osc.unisonVoices" data-min="1" data-max="4" data-step="1" data-curve="linear" data-default="3" data-unit="v">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">UNISON</span>
               <span class="knob-value">3v</span>
             </div>
-            <div class="knob-control knob-sm" data-param="osc.unisonDetune" data-min="0" data-max="100" data-curve="linear" data-default="28" data-unit="ct">
+            <div class="knob-control knob-sm" data-param="osc.unisonDetune" data-min="0" data-max="80" data-curve="linear" data-default="28" data-unit="ct">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">DETUNE</span>
               <span class="knob-value">28ct</span>
@@ -136,15 +182,25 @@
               <span class="knob-label">SUB LVL</span>
               <span class="knob-value">35%</span>
             </div>
-            <div class="knob-control knob-sm" data-param="glide.time" data-min="0" data-max="0.5" data-curve="linear" data-default="0.04" data-unit="s">
+            <div class="knob-control knob-sm" data-param="osc.subOctave" data-min="-2" data-max="2" data-step="1" data-curve="linear" data-default="-1" data-unit="oct">
+              <div class="knob-dial"><div class="knob-indicator"></div></div>
+              <span class="knob-label">SUB OCT</span>
+              <span class="knob-value">-1oct</span>
+            </div>
+            <div class="knob-control knob-sm" data-param="osc.pitchEnvAmt" data-min="-24" data-max="24" data-step="1" data-curve="linear" data-default="24" data-unit="st">
+              <div class="knob-dial"><div class="knob-indicator"></div></div>
+              <span class="knob-label">P.AMT</span>
+              <span class="knob-value">24st</span>
+            </div>
+            <div class="knob-control knob-sm" data-param="osc.pitchEnvDecay" data-min="0.005" data-max="0.200" data-curve="linear" data-default="0.025" data-unit="ms">
+              <div class="knob-dial"><div class="knob-indicator"></div></div>
+              <span class="knob-label">P.DECAY</span>
+              <span class="knob-value">25ms</span>
+            </div>
+            <div class="knob-control knob-sm" data-param="glide.time" data-min="0" data-max="0.4" data-curve="linear" data-default="0.02" data-unit="s">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">GLIDE</span>
-              <span class="knob-value">0.04s</span>
-            </div>
-            <div class="knob-control knob-sm" data-param="osc.pitchEnvAmt" data-min="-24" data-max="24" data-step="1" data-curve="linear" data-default="12" data-unit="st">
-              <div class="knob-dial"><div class="knob-indicator"></div></div>
-              <span class="knob-label">P.ENV</span>
-              <span class="knob-value">12st</span>
+              <span class="knob-value">0.02s</span>
             </div>
           </div>
         </div>
@@ -153,22 +209,22 @@
         <div class="dsp-module">
           <div class="module-title">02 // AMP ENVELOPE</div>
           <div class="knob-row">
-            <div class="knob-control knob-sm" data-param="ampEnv.attack" data-min="0.001" data-max="2.0" data-curve="log" data-default="0.004" data-unit="s">
+            <div class="knob-control knob-sm" data-param="ampEnv.attack" data-min="0.002" data-max="1.5" data-curve="log" data-default="0.003" data-unit="s">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">ATTACK</span>
-              <span class="knob-value">0.004s</span>
+              <span class="knob-value">0.003s</span>
             </div>
-            <div class="knob-control knob-sm" data-param="ampEnv.decay" data-min="0.01" data-max="3.0" data-curve="log" data-default="0.28" data-unit="s">
+            <div class="knob-control knob-sm" data-param="ampEnv.decay" data-min="0.015" data-max="2.5" data-curve="log" data-default="0.26" data-unit="s">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">DECAY</span>
-              <span class="knob-value">0.28s</span>
+              <span class="knob-value">0.26s</span>
             </div>
-            <div class="knob-control knob-sm" data-param="ampEnv.sustain" data-min="0" data-max="1" data-curve="linear" data-default="0.15" data-unit="%">
+            <div class="knob-control knob-sm" data-param="ampEnv.sustain" data-min="0" data-max="1" data-curve="linear" data-default="0.10" data-unit="%">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">SUSTAIN</span>
-              <span class="knob-value">15%</span>
+              <span class="knob-value">10%</span>
             </div>
-            <div class="knob-control knob-sm" data-param="ampEnv.release" data-min="0.01" data-max="4.0" data-curve="log" data-default="0.22" data-unit="s">
+            <div class="knob-control knob-sm" data-param="ampEnv.release" data-min="0.015" data-max="3.0" data-curve="log" data-default="0.22" data-unit="s">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">RELEASE</span>
               <span class="knob-value">0.22s</span>
@@ -176,9 +232,9 @@
           </div>
         </div>
 
-        <!-- MODULE 3: MULTIMODE FILTER & ENV -->
+        <!-- MODULE 3: MASTER FILTER & ENV -->
         <div class="dsp-module">
-          <div class="module-title">03 // FILTER &amp; F-ENV</div>
+          <div class="module-title">03 // MASTER FILTER &amp; ENV</div>
           <div class="select-row">
             <label class="micro-label">MODE</label>
             <select class="y2k-select-sm" data-param="filter.type">
@@ -189,32 +245,32 @@
             </select>
           </div>
           <div class="knob-row">
-            <div class="knob-control knob-sm" data-param="filter.cutoff" data-min="30" data-max="18000" data-curve="log" data-default="3200" data-unit="Hz">
+            <div class="knob-control knob-sm" data-param="filter.cutoff" data-min="35" data-max="18000" data-curve="log" data-default="2800" data-unit="Hz">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">CUTOFF</span>
-              <span class="knob-value">3.2k</span>
+              <span class="knob-value">2.8k</span>
             </div>
-            <div class="knob-control knob-sm" data-param="filter.resonance" data-min="0.5" data-max="18" data-curve="linear" data-default="4.5" data-unit="Q">
+            <div class="knob-control knob-sm" data-param="filter.resonance" data-min="0.5" data-max="16" data-curve="linear" data-default="4.2" data-unit="Q">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">RESO</span>
-              <span class="knob-value">4.5</span>
+              <span class="knob-value">4.2Q</span>
             </div>
-            <div class="knob-control knob-sm" data-param="filterEnv.amount" data-min="-8000" data-max="8000" data-curve="linear" data-default="5500" data-unit="Hz">
+            <div class="knob-control knob-sm" data-param="filterEnv.amount" data-min="-8000" data-max="9000" data-curve="linear" data-default="6200" data-unit="Hz">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">ENV AMT</span>
-              <span class="knob-value">5.5k</span>
+              <span class="knob-value">6.2k</span>
             </div>
-            <div class="knob-control knob-sm" data-param="filterEnv.decay" data-min="0.01" data-max="3.0" data-curve="log" data-default="0.22" data-unit="s">
+            <div class="knob-control knob-sm" data-param="filterEnv.decay" data-min="0.015" data-max="2.5" data-curve="log" data-default="0.18" data-unit="s">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">F.DECAY</span>
-              <span class="knob-value">0.22s</span>
+              <span class="knob-value">0.18s</span>
             </div>
           </div>
         </div>
 
-        <!-- MODULE 4: LFO MODULATOR -->
+        <!-- MODULE 4: MASTER LFO -->
         <div class="dsp-module">
-          <div class="module-title">04 // LFO MOD</div>
+          <div class="module-title">04 // MASTER LFO</div>
           <div class="select-row">
             <label class="micro-label">SHAPE</label>
             <select class="y2k-select-sm" data-param="lfo.shape">
@@ -225,21 +281,20 @@
             </select>
           </div>
 
-          <!-- GRAPHICAL LFO SHAPE DISPLAY -->
           <div class="wave-preview-box wave-preview-sm" title="Clicca per cambiare forma LFO">
-            <canvas id="lfoWaveCanvas" width="280" height="44"></canvas>
+            <canvas id="lfoWaveCanvas" width="260" height="38"></canvas>
             <div class="wave-legend">
               <span class="leg-lfo" id="lfoWaveLabel">LFO: SINE • 5.0Hz</span>
             </div>
           </div>
 
           <div class="knob-row">
-            <div class="knob-control knob-sm" data-param="lfo.rate" data-min="0.1" data-max="25" data-curve="log" data-default="4.5" data-unit="Hz">
+            <div class="knob-control knob-sm" data-param="lfo.rate" data-min="0.1" data-max="25" data-curve="log" data-default="5.0" data-unit="Hz">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">RATE</span>
-              <span class="knob-value">4.5Hz</span>
+              <span class="knob-value">5.0Hz</span>
             </div>
-            <div class="knob-control knob-sm" data-param="lfo.filterDepth" data-min="0" data-max="4000" data-curve="linear" data-default="0" data-unit="Hz">
+            <div class="knob-control knob-sm" data-param="lfo.filterDepth" data-min="0" data-max="4500" data-curve="linear" data-default="0" data-unit="Hz">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">TO CUT</span>
               <span class="knob-value">0Hz</span>
@@ -252,9 +307,9 @@
           </div>
         </div>
 
-        <!-- MODULE 5: BITCRUSH & WAVESHAPER -->
+        <!-- MODULE 5: BITCRUSH, WAVESHAPER & AIR -->
         <div class="dsp-module">
-          <div class="module-title">05 // CRUSH &amp; DRIVE</div>
+          <div class="module-title">05 // CRUSH, DRIVE &amp; AIR 7kHz</div>
           <div class="select-row">
             <label class="micro-label">DRIVE</label>
             <select class="y2k-select-sm" data-param="fx.driveType">
@@ -264,20 +319,15 @@
             </select>
           </div>
           <div class="knob-row">
-            <div class="knob-control knob-sm" data-param="fx.crushBits" data-min="2" data-max="16" data-step="1" data-curve="linear" data-default="10" data-unit="b">
+            <div class="knob-control knob-sm" data-param="fx.crushBits" data-min="2" data-max="16" data-step="1" data-curve="linear" data-default="12" data-unit="b">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">BITS</span>
-              <span class="knob-value">10b</span>
+              <span class="knob-value">12b</span>
             </div>
-            <div class="knob-control knob-sm" data-param="fx.crushRate" data-min="1" data-max="32" data-step="1" data-curve="linear" data-default="4" data-unit="x">
+            <div class="knob-control knob-sm" data-param="fx.crushMix" data-min="0" data-max="1" data-curve="linear" data-default="0.12" data-unit="%">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
-              <span class="knob-label">DOWNSMP</span>
-              <span class="knob-value">4x</span>
-            </div>
-            <div class="knob-control knob-sm" data-param="fx.crushMix" data-min="0" data-max="1" data-curve="linear" data-default="0.18" data-unit="%">
-              <div class="knob-dial"><div class="knob-indicator"></div></div>
-              <span class="knob-label">CRUSH MIX</span>
-              <span class="knob-value">18%</span>
+              <span class="knob-label">CRUSH</span>
+              <span class="knob-value">12%</span>
             </div>
             <div class="knob-control knob-sm" data-param="fx.driveAmount" data-min="0" data-max="1" data-curve="linear" data-default="0.25" data-unit="%">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
@@ -289,14 +339,24 @@
               <span class="knob-label">DRV MIX</span>
               <span class="knob-value">20%</span>
             </div>
+            <div class="knob-control knob-sm" data-param="fx.airBoost" data-min="0" data-max="14" data-curve="linear" data-default="9" data-unit="dB">
+              <div class="knob-dial"><div class="knob-indicator"></div></div>
+              <span class="knob-label">AIR 7k</span>
+              <span class="knob-value">9.0dB</span>
+            </div>
           </div>
         </div>
 
-        <!-- MODULE 6: GLITCH STUTTER & SPACE -->
+        <!-- MODULE 6: HAAS STEREO, GLITCH & PING-PONG DELAY -->
         <div class="dsp-module">
-          <div class="module-title">06 // GLITCH &amp; SPACE</div>
+          <div class="module-title">06 // HAAS STEREO &amp; DELAY</div>
           <div class="knob-row">
-            <div class="knob-control knob-sm" data-param="fx.glitchRate" data-min="4" data-max="64" data-step="1" data-curve="linear" data-default="16" data-unit="Hz">
+            <div class="knob-control knob-sm" data-param="fx.haasMs" data-min="0" data-max="15" data-curve="linear" data-default="10" data-unit="ms">
+              <div class="knob-dial"><div class="knob-indicator"></div></div>
+              <span class="knob-label">HAAS R</span>
+              <span class="knob-value">10ms</span>
+            </div>
+            <div class="knob-control knob-sm" data-param="fx.glitchRate" data-min="4" data-max="48" data-step="1" data-curve="linear" data-default="16" data-unit="Hz">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">STUTTER</span>
               <span class="knob-value">16Hz</span>
@@ -306,20 +366,20 @@
               <span class="knob-label">GLITCH</span>
               <span class="knob-value">0%</span>
             </div>
-            <div class="knob-control knob-sm" data-param="fx.delayTime" data-min="0.04" data-max="0.8" data-curve="linear" data-default="0.24" data-unit="s">
+            <div class="knob-control knob-sm" data-param="fx.delayTime" data-min="0.05" data-max="0.75" data-curve="linear" data-default="0.24" data-unit="s">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">DLY TIME</span>
               <span class="knob-value">0.24s</span>
             </div>
-            <div class="knob-control knob-sm" data-param="fx.delayMix" data-min="0" data-max="1" data-curve="linear" data-default="0.28" data-unit="%">
+            <div class="knob-control knob-sm" data-param="fx.delayFeedback" data-min="0" data-max="0.80" data-curve="linear" data-default="0.38" data-unit="%">
+              <div class="knob-dial"><div class="knob-indicator"></div></div>
+              <span class="knob-label">FEEDBACK</span>
+              <span class="knob-value">38%</span>
+            </div>
+            <div class="knob-control knob-sm" data-param="fx.delayMix" data-min="0" data-max="1" data-curve="linear" data-default="0.32" data-unit="%">
               <div class="knob-dial"><div class="knob-indicator"></div></div>
               <span class="knob-label">DLY MIX</span>
-              <span class="knob-value">28%</span>
-            </div>
-            <div class="knob-control knob-sm" data-param="fx.reverbMix" data-min="0" data-max="1" data-curve="linear" data-default="0.25" data-unit="%">
-              <div class="knob-dial"><div class="knob-indicator"></div></div>
-              <span class="knob-label">REVERB</span>
-              <span class="knob-value">25%</span>
+              <span class="knob-value">32%</span>
             </div>
           </div>
         </div>
@@ -329,7 +389,7 @@
     <!-- PLAYABLE KEYBOARD FOOTER -->
     <footer class="keyboard-dock">
       <div class="kb-controls">
-        <span class="kb-hint">PC KEYS: [A-L] White • [W,E,T,Y,U,O,P] Black • [Z/X] Octave</span>
+        <span class="kb-hint">TASTI PC: [A-L] Bianche • [W,E,T,Y,U,O,P] Nere • [Z/X] Ottava • [1/2/3] Pad Arcade</span>
         <div class="oct-controls">
           <button id="octaveDownBtn" class="oct-btn" type="button">- OCT</button>
           <span id="octaveDisplay" class="oct-readout">OCT 3</span>
@@ -340,7 +400,7 @@
     </footer>
   </main>
 
-  <!-- MODULAR SCRIPTS (C++ / JUCE ARCHITECTURE READY) -->
+  <!-- CARICAMENTO DIRETTO IN ROOT -->
   <script src="presets.js"></script>
   <script src="dsp-engine.js"></script>
   <script src="ui.js"></script>
