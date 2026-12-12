@@ -1,101 +1,52 @@
 /**
- * SUGOINATOR - Polyphonic Web Audio DSP Engine
- * Architecture mirrors C++ / JUCE (AudioProcessor + SynthesiserVoice + Safety Limiter).
- * Zero DOM dependencies.
+ * SUGOINATOR v2.0 LITE — Ultra-Optimized Polyphonic Web Audio DSP Engine
+ * - Shared single master FX chain (zero per-voice filters/LFOs/effects).
+ * - Pre-computed WaveShaper lookup tables for Bitcrush & Distortion (zero JS audio loops).
+ * - Strict 6-voice polyphony with 5ms clean fade-out voice-stealing & immediate node disconnect.
+ * - Pitch Envelope (-24..+24st, 5..200ms), 7kHz High-Shelf AIR, 10ms Haas Stereo, Ping-Pong Delay, Brickwall Limiter.
  */
 (function (global) {
   "use strict";
 
-  const MAX_VOICES = 8;
-
-  // Inline AudioWorklet source for authentic sample-and-hold + bit quantization
-  const BITCRUSHER_WORKLET_CODE = `
-    class SugoiBitcrusherProcessor extends AudioWorkletProcessor {
-      static get parameterDescriptors() {
-        return [
-          { name: 'bits', defaultValue: 10, minValue: 2, maxValue: 16 },
-          { name: 'rateReduce', defaultValue: 4, minValue: 1, maxValue: 32 },
-          { name: 'mix', defaultValue: 0.2, minValue: 0, maxValue: 1 }
-        ];
-      }
-      constructor() {
-        super();
-        this.phase = 0;
-        this.lastLeft = 0;
-        this.lastRight = 0;
-      }
-      process(inputs, outputs, parameters) {
-        const input = inputs[0];
-        const output = outputs[0];
-        if (!input || !input.length) return true;
-
-        const bits = parameters.bits[0];
-        const rateReduce = Math.max(1, Math.floor(parameters.rateReduce[0]));
-        const mix = parameters.mix[0];
-        const step = Math.pow(0.5, bits - 1);
-
-        for (let ch = 0; ch < output.length; ch++) {
-          const inCh = input[ch] || input[0];
-          const outCh = output[ch];
-          let hold = ch === 0 ? this.lastLeft : this.lastRight;
-          let ph = this.phase;
-
-          for (let i = 0; i < outCh.length; i++) {
-            ph++;
-            if (ph >= rateReduce) {
-              ph = 0;
-              hold = step * Math.floor(inCh[i] / step + 0.5);
-            }
-            outCh[i] = inCh[i] * (1 - mix) + hold * mix;
-          }
-
-          if (ch === 0) {
-            this.lastLeft = hold;
-            this.phase = ph;
-          } else {
-            this.lastRight = hold;
-          }
-        }
-        return true;
-      }
-    }
-    registerProcessor('sugoi-bitcrusher', SugoiBitcrusherProcessor);
-  `;
+  const MAX_VOICES = 6;
+  const CURVE_SAMPLES = 2048;
 
   function midiToFreq(midi) {
     return 440 * Math.pow(2, (midi - 69) / 12);
   }
 
-  function makeDistortionCurve(amount, type) {
-    const samples = 4096;
-    const curve = new Float32Array(samples);
-    const k = 1 + amount * 45;
-    for (let i = 0; i < samples; i++) {
-      const x = (i * 2) / samples - 1;
+  function buildNormalizedDriveCurve(type) {
+    const curve = new Float32Array(CURVE_SAMPLES);
+    for (let i = 0; i < CURVE_SAMPLES; i++) {
+      const x = (i * 2) / CURVE_SAMPLES - 1;
       if (type === "hard") {
-        curve[i] = Math.max(-1, Math.min(1, x * (1 + amount * 14)));
+        curve[i] = Math.max(-0.95, Math.min(0.95, x * 2.4));
       } else if (type === "fold") {
-        curve[i] = Math.sin(x * (1 + amount * 8) * Math.PI * 0.5);
+        curve[i] = Math.sin(x * Math.PI * 1.65);
       } else {
-        // Soft hyperbolic tangent saturation
-        curve[i] = Math.tanh(x * k) / Math.tanh(k);
+        curve[i] = Math.tanh(x * 2.2) / Math.tanh(2.2);
       }
     }
     return curve;
   }
 
-  function createImpulseResponse(ctx, decaySeconds) {
-    const rate = ctx.sampleRate;
-    const length = Math.max(1, Math.floor(rate * decaySeconds));
-    const impulse = ctx.createBuffer(2, length, rate);
-    for (let ch = 0; ch < 2; ch++) {
-      const data = impulse.getChannelData(ch);
-      for (let i = 0; i < length; i++) {
-        const env = Math.pow(1 - i / length, 2.6);
-        data[i] = (Math.random() * 2 - 1) * env;
-      }
+  function buildBitcrushCurve(bits) {
+    const curve = new Float32Array(CURVE_SAMPLES);
+    const levels = Math.pow(2, Math.max(2, Math.min(16, bits)) - 1);
+    for (let i = 0; i < CURVE_SAMPLES; i++) {
+      const x = (i * 2) / CURVE_SAMPLES - 1;
+      curve[i] = Math.round(x * levels) / levels;
     }
-    return impulse;
+    return curve;
+  }
+
+  function buildSafetyTanhCurve() {
+    const curve = new Float32Array(CURVE_SAMPLES);
+    for (let i = 0; i < CURVE_SAMPLES; i++) {
+      const x = ((i * 2) / CURVE_SAMPLES - 1) * 1.25;
+      curve[i] = Math.tanh(x);
+    }
+    return curve;
   }
 
   class SugoinatorEngine {
@@ -104,142 +55,202 @@
       this.patch = initialPatch;
       this.voices = [];
       this.lastFreq = null;
-      this.workletReady = false;
       this.nodes = {};
+
+      // Momentary Arcade Pad states
+      this.pads = {
+        glitch: false,
+        nightcore: false,
+        laser: false
+      };
+
+      // Pre-computed WaveShaper curves (allocated once at startup)
+      this.curves = {
+        drive: {
+          soft: buildNormalizedDriveCurve("soft"),
+          hard: buildNormalizedDriveCurve("hard"),
+          fold: buildNormalizedDriveCurve("fold")
+        },
+        crush: {},
+        safety: buildSafetyTanhCurve()
+      };
+      for (let b = 2; b <= 16; b++) {
+        this.curves.crush[b] = buildBitcrushCurve(b);
+      }
     }
 
-    async initAudio() {
+    initAudio() {
       if (this.ctx) {
         if (this.ctx.state === "suspended") {
-          await this.ctx.resume();
+          this.ctx.resume();
         }
         return;
       }
 
       const AudioCtx = global.AudioContext || global.webkitAudioContext;
-      this.ctx = new AudioCtx();
+      const ctx = new AudioCtx();
+      this.ctx = ctx;
 
-      // 1. Voice Sum Bus
-      const voiceBus = this.ctx.createGain();
-      voiceBus.gain.value = 0.65;
+      // 1. Voice Summing Bus
+      const voiceBus = ctx.createGain();
+      voiceBus.gain.value = 0.58;
 
-      // 2. Bitcrusher (AudioWorklet with graceful WaveShaper fallback)
-      let crusherNode = null;
-      try {
-        const blob = new Blob([BITCRUSHER_WORKLET_CODE], { type: "application/javascript" });
-        const url = URL.createObjectURL(blob);
-        await this.ctx.audioWorklet.addModule(url);
-        URL.revokeObjectURL(url);
-        crusherNode = new AudioWorkletNode(this.ctx, "sugoi-bitcrusher");
-        this.workletReady = true;
-      } catch (e) {
-        // Fallback quantizer if local file:// policy restricts AudioWorklet
-        crusherNode = this.ctx.createWaveShaper();
-        this.workletReady = false;
-      }
+      // 2. Shared Master Multimode Filter + Shared LFO
+      const masterFilter = ctx.createBiquadFilter();
+      masterFilter.type = this.patch.filter.type;
+      masterFilter.frequency.value = this.patch.filter.cutoff;
+      masterFilter.Q.value = this.patch.filter.resonance;
 
-      // 3. Waveshaper Distortion (Parallel Dry/Wet)
-      const driveDry = this.ctx.createGain();
-      const driveWet = this.ctx.createGain();
-      const shaper = this.ctx.createWaveShaper();
-      shaper.oversample = "2x";
+      const masterLfo = ctx.createOscillator();
+      masterLfo.type = this.patch.lfo.shape;
+      masterLfo.frequency.value = this.patch.lfo.rate;
 
-      // 4. Glitch / Stutter Chopper (Rhythmic pulse gate)
-      const glitchDry = this.ctx.createGain();
-      const glitchWet = this.ctx.createGain();
-      const glitchGate = this.ctx.createGain();
-      glitchGate.gain.value = 0.5;
-      const glitchLfo = this.ctx.createOscillator();
+      const lfoFilterGain = ctx.createGain();
+      lfoFilterGain.gain.value = this.patch.lfo.filterDepth;
+      masterLfo.connect(lfoFilterGain);
+      lfoFilterGain.connect(masterFilter.frequency);
+
+      const lfoPitchGain = ctx.createGain();
+      lfoPitchGain.gain.value = this.patch.lfo.pitchDepth;
+      masterLfo.connect(lfoPitchGain);
+      masterLfo.start();
+
+      // 3. Bitcrusher (Pre-computed WaveShaper Dry/Wet)
+      const crushDry = ctx.createGain();
+      const crushWet = ctx.createGain();
+      const crushShaper = ctx.createWaveShaper();
+      crushShaper.curve = this.curves.crush[12];
+      const crushSum = ctx.createGain();
+
+      // 4. Distortion (Pre-gain + Pre-computed WaveShaper Dry/Wet)
+      const driveDry = ctx.createGain();
+      const drivePreGain = ctx.createGain();
+      const driveShaper = ctx.createWaveShaper();
+      driveShaper.oversample = "2x";
+      driveShaper.curve = this.curves.drive.soft;
+      const driveWet = ctx.createGain();
+      const driveSum = ctx.createGain();
+
+      // 5. High-Shelf Boost @ 7kHz ("AIR")
+      const airFilter = ctx.createBiquadFilter();
+      airFilter.type = "highshelf";
+      airFilter.frequency.value = 7000;
+      airFilter.gain.value = this.patch.fx.airBoost;
+
+      // 6. Glitch / Stutter Chopper Gate
+      const glitchGate = ctx.createGain();
+      glitchGate.gain.value = 1.0;
+
+      const glitchLfo = ctx.createOscillator();
       glitchLfo.type = "square";
-      const glitchLfoDepth = this.ctx.createGain();
-      glitchLfoDepth.gain.value = 0.5;
+      glitchLfo.frequency.value = this.patch.fx.glitchRate;
+
+      const glitchLfoDepth = ctx.createGain();
+      glitchLfoDepth.gain.value = 0.0;
       glitchLfo.connect(glitchLfoDepth);
       glitchLfoDepth.connect(glitchGate.gain);
       glitchLfo.start();
 
-      // 5. Space FX: Stereo Delay + Algorithmic Convolution Reverb
-      const postFxBus = this.ctx.createGain();
-      const delayNode = this.ctx.createDelay(1.5);
-      const delayFeedback = this.ctx.createGain();
-      const delayWet = this.ctx.createGain();
+      // 7. Haas Stereo Widener (0ms Left, ~10ms Right) + Ping-Pong Stereo Delay
+      const haasDelayR = ctx.createDelay(0.05);
+      haasDelayR.delayTime.value = 0.010;
 
-      delayNode.connect(delayFeedback);
-      delayFeedback.connect(delayNode);
-      delayNode.connect(delayWet);
+      const delayL = ctx.createDelay(1.0);
+      const delayR = ctx.createDelay(1.0);
+      const delayFeedback = ctx.createGain();
+      const delayWetL = ctx.createGain();
+      const delayWetR = ctx.createGain();
 
-      const convolver = this.ctx.createConvolver();
-      convolver.buffer = createImpulseResponse(this.ctx, this.patch.fx.reverbDecay);
-      const reverbWet = this.ctx.createGain();
-      convolver.connect(reverbWet);
+      delayL.connect(delayR);
+      delayR.connect(delayFeedback);
+      delayFeedback.connect(delayL);
+      delayL.connect(delayWetL);
+      delayR.connect(delayWetR);
 
-      // 6. HEARING PROTECTION MASTER CHAIN (Rule 4)
-      // DC Blocker -> Soft Safety Clipper -> Brickwall Limiter -> Master Gain -> Analyser
-      const dcBlocker = this.ctx.createBiquadFilter();
+      const stereoMerger = ctx.createChannelMerger(2);
+
+      // 8. Hearing Protection Master Chain:
+      // DC Blocker -> Safety Soft Clipper -> Brickwall Limiter -> Master Gain -> Analyser
+      const dcBlocker = ctx.createBiquadFilter();
       dcBlocker.type = "highpass";
-      dcBlocker.frequency.value = 22;
+      dcBlocker.frequency.value = 24;
       dcBlocker.Q.value = 0.707;
 
-      const safetyClipper = this.ctx.createWaveShaper();
-      safetyClipper.curve = makeDistortionCurve(0.08, "soft");
+      const safetyClipper = ctx.createWaveShaper();
+      safetyClipper.curve = this.curves.safety;
 
-      const masterLimiter = this.ctx.createDynamicsCompressor();
-      masterLimiter.threshold.value = -3.0; // Brickwall ceiling at -3 dBFS
+      const masterLimiter = ctx.createDynamicsCompressor();
+      masterLimiter.threshold.value = -2.5;
       masterLimiter.knee.value = 0.0;
       masterLimiter.ratio.value = 20.0;
       masterLimiter.attack.value = 0.001;
-      masterLimiter.release.value = 0.08;
+      masterLimiter.release.value = 0.06;
 
-      const masterGain = this.ctx.createGain();
-      const analyser = this.ctx.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.82;
+      const masterGain = ctx.createGain();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.78;
 
-      // Wire FX Routing
-      voiceBus.connect(crusherNode);
+      // Wire Shared Master Chain
+      voiceBus.connect(masterFilter);
 
-      crusherNode.connect(driveDry);
-      crusherNode.connect(shaper);
-      shaper.connect(driveWet);
+      masterFilter.connect(crushDry);
+      masterFilter.connect(crushShaper);
+      crushShaper.connect(crushWet);
+      crushDry.connect(crushSum);
+      crushWet.connect(crushSum);
 
-      const preGlitch = this.ctx.createGain();
-      driveDry.connect(preGlitch);
-      driveWet.connect(preGlitch);
+      crushSum.connect(driveDry);
+      crushSum.connect(drivePreGain);
+      drivePreGain.connect(driveShaper);
+      driveShaper.connect(driveWet);
+      driveDry.connect(driveSum);
+      driveWet.connect(driveSum);
 
-      preGlitch.connect(glitchDry);
-      preGlitch.connect(glitchGate);
-      glitchGate.connect(glitchWet);
+      driveSum.connect(airFilter);
+      airFilter.connect(glitchGate);
 
-      glitchDry.connect(postFxBus);
-      glitchWet.connect(postFxBus);
+      // Stereo Split: Left direct, Right via Haas 10ms delay
+      glitchGate.connect(stereoMerger, 0, 0);
+      glitchGate.connect(haasDelayR);
+      haasDelayR.connect(stereoMerger, 0, 1);
 
-      postFxBus.connect(delayNode);
-      postFxBus.connect(convolver);
+      // Ping-Pong Delay Send & Return
+      glitchGate.connect(delayL);
+      delayWetL.connect(stereoMerger, 0, 0);
+      delayWetR.connect(stereoMerger, 0, 1);
 
-      postFxBus.connect(dcBlocker);
-      delayWet.connect(dcBlocker);
-      reverbWet.connect(dcBlocker);
-
+      // Master Safety Limiter Chain
+      stereoMerger.connect(dcBlocker);
       dcBlocker.connect(safetyClipper);
       safetyClipper.connect(masterLimiter);
       masterLimiter.connect(masterGain);
       masterGain.connect(analyser);
-      analyser.connect(this.ctx.destination);
+      analyser.connect(ctx.destination);
 
       this.nodes = {
         voiceBus,
-        crusherNode,
+        masterFilter,
+        masterLfo,
+        lfoFilterGain,
+        lfoPitchGain,
+        crushDry,
+        crushWet,
+        crushShaper,
         driveDry,
+        drivePreGain,
+        driveShaper,
         driveWet,
-        shaper,
-        glitchDry,
-        glitchWet,
+        airFilter,
+        glitchGate,
         glitchLfo,
-        postFxBus,
-        delayNode,
+        glitchLfoDepth,
+        haasDelayR,
+        delayL,
+        delayR,
         delayFeedback,
-        delayWet,
-        convolver,
-        reverbWet,
+        delayWetL,
+        delayWetR,
         masterLimiter,
         masterGain,
         analyser
@@ -256,7 +267,6 @@
         this.patch[parts[0]][parts[1]] = value;
       }
 
-      // Macro Morphing Matrix
       if (parts[0] === "macros") {
         this.applyMacro(parts[1], value);
       }
@@ -269,28 +279,26 @@
     applyMacro(macroName, val) {
       const p = this.patch;
       if (macroName === "vibe") {
-        p.osc.unisonDetune = Math.round(4 + val * 76);
-        p.osc.stereoSpread = 0.15 + val * 0.85;
+        p.osc.unisonDetune = Math.round(4 + val * 68);
+        p.fx.haasMs = Number((val * 12).toFixed(1));
       } else if (macroName === "crush") {
         p.fx.crushBits = Math.round(14 - val * 10);
-        p.fx.crushRate = Math.round(1 + val * 14);
         p.fx.crushMix = val * 0.65;
+        p.fx.driveAmount = Math.min(1, 0.15 + val * 0.85);
         p.fx.driveMix = val * 0.72;
       } else if (macroName === "filter") {
-        // Exponential cutoff sweep 90 Hz -> 16500 Hz
-        p.filter.cutoff = Math.round(90 * Math.pow(16500 / 90, val));
+        p.filter.cutoff = Math.round(95 * Math.pow(16500 / 95, val));
       } else if (macroName === "glide") {
-        p.glide.time = Number((val * 0.35).toFixed(3));
+        p.glide.time = Number((val * 0.30).toFixed(3));
       } else if (macroName === "space") {
-        p.fx.delayMix = val * 0.55;
-        p.fx.reverbMix = val * 0.68;
+        p.fx.delayMix = val * 0.58;
+        p.fx.airBoost = Number((val * 14).toFixed(1));
       }
     }
 
     loadPatch(newPatch) {
       this.patch = JSON.parse(JSON.stringify(newPatch));
       if (this.ctx) {
-        this.nodes.convolver.buffer = createImpulseResponse(this.ctx, this.patch.fx.reverbDecay);
         this.applyAllParameters();
       }
     }
@@ -301,236 +309,274 @@
       const p = this.patch;
       const n = this.nodes;
 
-      // Bitcrusher
-      if (this.workletReady && n.crusherNode.parameters) {
-        n.crusherNode.parameters.get("bits").setTargetAtTime(p.fx.crushBits, now, 0.01);
-        n.crusherNode.parameters.get("rateReduce").setTargetAtTime(p.fx.crushRate, now, 0.01);
-        n.crusherNode.parameters.get("mix").setTargetAtTime(p.fx.crushMix, now, 0.01);
-      } else if (n.crusherNode) {
-        n.crusherNode.curve = makeDistortionCurve(p.fx.crushMix * 0.6, "hard");
-      }
+      // Shared Master Filter & LFO
+      n.masterFilter.type = p.filter.type;
+      n.masterFilter.Q.setTargetAtTime(Math.min(16, Math.max(0.5, p.filter.resonance)), now, 0.015);
+      n.masterFilter.frequency.setTargetAtTime(Math.min(18000, Math.max(30, p.filter.cutoff)), now, 0.015);
 
-      // Distortion
-      n.shaper.curve = makeDistortionCurve(p.fx.driveAmount, p.fx.driveType);
-      n.driveDry.gain.setTargetAtTime(1 - p.fx.driveMix * 0.65, now, 0.015);
-      n.driveWet.gain.setTargetAtTime(p.fx.driveMix, now, 0.015);
+      n.masterLfo.type = p.lfo.shape;
+      n.masterLfo.frequency.setTargetAtTime(p.lfo.rate, now, 0.015);
+      n.lfoFilterGain.gain.setTargetAtTime(p.lfo.filterDepth, now, 0.015);
+      n.lfoPitchGain.gain.setTargetAtTime(p.lfo.pitchDepth, now, 0.015);
 
-      // Glitch Stutter
-      n.glitchLfo.frequency.setTargetAtTime(p.fx.glitchRate, now, 0.01);
-      n.glitchDry.gain.setTargetAtTime(1 - p.fx.glitchMix, now, 0.015);
-      n.glitchWet.gain.setTargetAtTime(p.fx.glitchMix, now, 0.015);
+      // Bitcrusher (Pre-computed curve swap)
+      const bits = Math.round(Math.max(2, Math.min(16, p.fx.crushBits)));
+      n.crushShaper.curve = this.curves.crush[bits];
+      n.crushDry.gain.setTargetAtTime(1 - p.fx.crushMix * 0.75, now, 0.012);
+      n.crushWet.gain.setTargetAtTime(p.fx.crushMix * 0.85, now, 0.012);
 
-      // Delay & Reverb
-      n.delayNode.delayTime.setTargetAtTime(p.fx.delayTime, now, 0.02);
-      n.delayFeedback.gain.setTargetAtTime(Math.min(0.82, p.fx.delayFeedback), now, 0.02);
-      n.delayWet.gain.setTargetAtTime(p.fx.delayMix, now, 0.02);
-      n.reverbWet.gain.setTargetAtTime(p.fx.reverbMix, now, 0.02);
+      // Distortion (Pre-computed curve + real-time Pre-Gain)
+      n.driveShaper.curve = this.curves.drive[p.fx.driveType] || this.curves.drive.soft;
+      n.drivePreGain.gain.setTargetAtTime(1 + p.fx.driveAmount * 5.5, now, 0.012);
+      n.driveDry.gain.setTargetAtTime(1 - p.fx.driveMix * 0.65, now, 0.012);
+      n.driveWet.gain.setTargetAtTime(p.fx.driveMix * 0.75, now, 0.012);
 
-      // Master Safe Volume
+      // High-Shelf 7kHz AIR Boost
+      n.airFilter.gain.setTargetAtTime(p.fx.airBoost, now, 0.015);
+
+      // Haas Stereo Right Delay
+      const haasSec = Math.max(0, Math.min(0.025, (p.fx.haasMs || 0) / 1000));
+      n.haasDelayR.delayTime.setTargetAtTime(haasSec, now, 0.015);
+
+      // Glitch Stutter Gate (Momentary GLITCH 1/32 pad overrides patch glitch)
+      const activeGlitchRate = this.pads.glitch ? 37.33 : p.fx.glitchRate;
+      const activeGlitchMix = this.pads.glitch ? 1.0 : p.fx.glitchMix;
+      n.glitchLfo.frequency.setTargetAtTime(activeGlitchRate, now, 0.008);
+      n.glitchGate.gain.setTargetAtTime(1.0 - activeGlitchMix * 0.5, now, 0.008);
+      n.glitchLfoDepth.gain.setTargetAtTime(activeGlitchMix * 0.5, now, 0.008);
+
+      // Ping-Pong Stereo Delay
+      n.delayL.delayTime.setTargetAtTime(p.fx.delayTime, now, 0.02);
+      n.delayR.delayTime.setTargetAtTime(p.fx.delayTime, now, 0.02);
+      n.delayFeedback.gain.setTargetAtTime(Math.min(0.80, p.fx.delayFeedback), now, 0.02);
+      n.delayWetL.gain.setTargetAtTime(p.fx.delayMix, now, 0.02);
+      n.delayWetR.gain.setTargetAtTime(p.fx.delayMix, now, 0.02);
+
+      // Safe Master Volume (hard ceiling 0.85)
       const safeVol = Math.min(0.85, Math.max(0, p.master.volume));
       n.masterGain.gain.setTargetAtTime(safeVol, now, 0.015);
+    }
 
-      // Update active voices in real-time
-      for (const v of this.voices) {
-        v.filter.type = p.filter.type;
-        v.filter.Q.setTargetAtTime(p.filter.resonance, now, 0.02);
-        v.filter.frequency.setTargetAtTime(p.filter.cutoff, now, 0.02);
-        v.lfo.type = p.lfo.shape;
-        v.lfo.frequency.setTargetAtTime(p.lfo.rate, now, 0.02);
-        v.lfoFilterGain.gain.setTargetAtTime(p.lfo.filterDepth, now, 0.02);
-        v.lfoPitchGain.gain.setTargetAtTime(p.lfo.pitchDepth, now, 0.02);
+    /**
+     * Controls the 3 momentary arcade pads: 'glitch', 'nightcore', 'laser'
+     */
+    setMomentaryPad(padName, isActive) {
+      if (!(padName in this.pads)) return;
+      if (this.pads[padName] === isActive) return;
+      this.pads[padName] = isActive;
+
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+
+      if (padName === "glitch") {
+        this.applyAllParameters();
+      } else if (padName === "nightcore" || padName === "laser") {
+        const shiftCents = this.pads.nightcore ? 1200 : 0;
+        for (const v of this.voices) {
+          for (const item of v.oscItems) {
+            item.osc.detune.cancelScheduledValues(now);
+            if (this.pads.laser) {
+              item.osc.detune.setValueAtTime(item.baseDetune + shiftCents, now);
+              item.osc.detune.linearRampToValueAtTime(item.baseDetune + shiftCents - 2400, now + 0.16);
+            } else {
+              item.osc.detune.setTargetAtTime(item.baseDetune + shiftCents, now, 0.012);
+            }
+          }
+        }
       }
     }
 
-    async noteOn(midiNote, velocity = 0.85) {
-      await this.initAudio();
-
-      // Prevent duplicate re-trigger on held key
-      const existingIdx = this.voices.findIndex((v) => v.midi === midiNote && !v.released);
-      if (existingIdx !== -1) return;
-
+    _triggerMasterFilterEnv(now) {
       const p = this.patch;
-      const now = this.ctx.currentTime;
+      const filter = this.nodes.masterFilter;
+      if (!filter || Math.abs(p.filterEnv.amount) < 10) return;
+
+      const baseCut = Math.min(17500, Math.max(35, p.filter.cutoff));
+      const peakCut = Math.min(18500, Math.max(35, baseCut + p.filterEnv.amount));
+      const atk = Math.max(0.002, p.ampEnv.attack);
+      const dec = Math.max(0.015, p.filterEnv.decay);
+
+      filter.frequency.cancelScheduledValues(now);
+      filter.frequency.setValueAtTime(baseCut, now);
+      filter.frequency.linearRampToValueAtTime(peakCut, now + atk);
+      filter.frequency.setTargetAtTime(baseCut, now + atk, dec * 0.35);
+    }
+
+    noteOn(midiNote, velocity = 0.88) {
+      this.initAudio();
+      const ctx = this.ctx;
+      const now = ctx.currentTime;
+      const p = this.patch;
+
+      // Re-trigger same note cleanly if already active
+      this.noteOff(midiNote, true);
+
+      // Mono mode or strict 6-voice ceiling with 5ms clean fade-out voice stealing
+      if (p.mono) {
+        while (this.voices.length > 0) {
+          this._stealVoice(this.voices.shift(), now);
+        }
+      } else if (this.voices.length >= MAX_VOICES) {
+        this._stealVoice(this.voices.shift(), now);
+      }
+
       const targetFreq = midiToFreq(midiNote);
-      const startFreq = this.lastFreq && p.glide.time > 0.001 ? this.lastFreq : targetFreq;
+      const startFreq = (this.lastFreq && p.glide.time > 0.002) ? this.lastFreq : targetFreq;
       this.lastFreq = targetFreq;
 
-      // Mono mode or polyphony ceiling enforcement
-      if (p.mono) {
-        this.voices.forEach((v) => this._killVoiceImmediate(v));
-        this.voices = [];
-      } else if (this.voices.length >= MAX_VOICES) {
-        const oldest = this.voices.shift();
-        this._killVoiceImmediate(oldest);
-      }
+      // Trigger shared master filter envelope
+      this._triggerMasterFilterEnv(now);
 
-      // Per-voice Filter
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = p.filter.type;
-      filter.Q.value = p.filter.resonance;
-
-      const baseCut = p.filter.cutoff;
-      const peakCut = Math.min(19500, Math.max(25, baseCut + p.filterEnv.amount));
-      const susCut = Math.min(
-        19500,
-        Math.max(25, baseCut + p.filterEnv.amount * p.filterEnv.sustain)
-      );
-
-      filter.frequency.setValueAtTime(baseCut, now);
-      filter.frequency.linearRampToValueAtTime(peakCut, now + p.filterEnv.attack);
-      filter.frequency.exponentialRampToValueAtTime(
-        Math.max(25, susCut),
-        now + p.filterEnv.attack + p.filterEnv.decay
-      );
-
-      // Per-voice Amp Envelope
-      const amp = this.ctx.createGain();
-      const peakGain = Math.min(0.65, (velocity * 0.55) / Math.sqrt(p.osc.unisonVoices));
+      // Single Amp Envelope GainNode per voice
+      const count = Math.max(1, Math.min(4, Math.round(p.osc.unisonVoices)));
+      const hasSub = p.osc.subLevel > 0.01;
+      const totalSources = count + (hasSub ? 1 : 0);
+      const peakGain = Math.min(0.65, (velocity * 0.55) / Math.sqrt(totalSources));
       const susGain = Math.max(0.0001, peakGain * p.ampEnv.sustain);
+      const atk = Math.max(0.002, p.ampEnv.attack);
+      const dec = Math.max(0.015, p.ampEnv.decay);
 
-      amp.gain.setValueAtTime(0.0001, now);
-      amp.gain.linearRampToValueAtTime(peakGain, now + p.ampEnv.attack);
-      amp.gain.exponentialRampToValueAtTime(
-        susGain,
-        now + p.ampEnv.attack + p.ampEnv.decay
-      );
+      const ampEnv = ctx.createGain();
+      ampEnv.gain.setValueAtTime(0.0001, now);
+      ampEnv.gain.linearRampToValueAtTime(peakGain, now + atk);
+      ampEnv.gain.setTargetAtTime(susGain, now + atk, dec * 0.35);
+      ampEnv.connect(this.nodes.voiceBus);
 
-      // Per-voice LFO
-      const lfo = this.ctx.createOscillator();
-      lfo.type = p.lfo.shape;
-      lfo.frequency.value = p.lfo.rate;
+      const oscItems = [];
+      const pitchAmt = p.osc.pitchEnvAmt || 0;
+      const pitchDecay = Math.max(0.005, Math.min(0.200, p.osc.pitchEnvDecay || 0.025));
+      const pitchMult = Math.pow(2, pitchAmt / 12);
+      const shiftCents = this.pads.nightcore ? 1200 : 0;
 
-      const lfoFilterGain = this.ctx.createGain();
-      lfoFilterGain.gain.value = p.lfo.filterDepth;
-      lfo.connect(lfoFilterGain);
-      lfoFilterGain.connect(filter.frequency);
+      const configurePitch = (osc, mult) => {
+        const fStart = Math.max(20, startFreq * mult);
+        const fTarget = Math.max(20, targetFreq * mult);
 
-      const lfoPitchGain = this.ctx.createGain();
-      lfoPitchGain.gain.value = p.lfo.pitchDepth;
-      lfo.connect(lfoPitchGain);
-      lfo.start(now);
+        if (Math.abs(pitchAmt) > 0.1) {
+          osc.frequency.setValueAtTime(Math.max(20, fStart * pitchMult), now);
+          osc.frequency.exponentialRampToValueAtTime(fTarget, now + pitchDecay);
+          if (p.glide.time > pitchDecay && fStart !== fTarget) {
+            osc.frequency.exponentialRampToValueAtTime(fTarget, now + p.glide.time);
+          }
+        } else if (p.glide.time > 0.002 && fStart !== fTarget) {
+          osc.frequency.setValueAtTime(fStart, now);
+          osc.frequency.exponentialRampToValueAtTime(fTarget, now + p.glide.time);
+        } else {
+          osc.frequency.setValueAtTime(fTarget, now);
+        }
+      };
 
-      // Unison Oscillator Bank
-      const oscNodes = [];
-      const count = Math.max(1, Math.min(5, Math.round(p.osc.unisonVoices)));
+      // Primary Oscillator(s)
       for (let i = 0; i < count; i++) {
-        const osc = this.ctx.createOscillator();
+        const osc = ctx.createOscillator();
         osc.type = p.osc.waveform;
+        const normPos = count === 1 ? 0 : (i / (count - 1)) * 2 - 1;
+        const baseDetune = normPos * p.osc.unisonDetune;
 
-        const normPos = count === 1 ? 0 : (i / (count - 1)) * 2 - 1; // -1 .. +1
-        osc.detune.value = normPos * p.osc.unisonDetune;
-
-        // Pitch Envelope (Punchy Plucks & 808 Kicks)
-        const pitchMult = Math.pow(2, p.osc.pitchEnvAmt / 12);
-        osc.frequency.setValueAtTime(startFreq * pitchMult, now);
-        if (Math.abs(p.osc.pitchEnvAmt) > 0.01) {
-          osc.frequency.exponentialRampToValueAtTime(
-            targetFreq,
-            now + Math.max(0.005, p.osc.pitchEnvDecay)
-          );
-        } else if (p.glide.time > 0.001) {
-          osc.frequency.exponentialRampToValueAtTime(targetFreq, now + p.glide.time);
+        osc.detune.setValueAtTime(baseDetune + shiftCents, now);
+        if (this.pads.laser) {
+          osc.detune.linearRampToValueAtTime(baseDetune + shiftCents - 2400, now + 0.16);
         }
 
-        lfoPitchGain.connect(osc.detune);
-
-        const panner = this.ctx.createStereoPanner();
-        panner.pan.value = normPos * p.osc.stereoSpread;
-
-        osc.connect(panner);
-        panner.connect(filter);
+        configurePitch(osc, 1);
+        this.nodes.lfoPitchGain.connect(osc.detune);
+        osc.connect(ampEnv);
         osc.start(now);
-        oscNodes.push(osc);
+        oscItems.push({ osc, baseDetune });
       }
 
-      // Sub Oscillator
-      let subOsc = null;
-      if (p.osc.subLevel > 0.01) {
-        subOsc = this.ctx.createOscillator();
+      // Optional Sub / Harmonic Oscillator
+      if (hasSub) {
+        const subOsc = ctx.createOscillator();
         subOsc.type = p.osc.subWaveform;
-        const subMult = Math.pow(2, p.osc.subOctave);
-        const pitchMult = Math.pow(2, p.osc.pitchEnvAmt / 12);
+        const subMult = Math.pow(2, p.osc.subOctave || -1);
 
-        subOsc.frequency.setValueAtTime(startFreq * subMult * pitchMult, now);
-        if (Math.abs(p.osc.pitchEnvAmt) > 0.01) {
-          subOsc.frequency.exponentialRampToValueAtTime(
-            targetFreq * subMult,
-            now + Math.max(0.005, p.osc.pitchEnvDecay)
-          );
-        } else if (p.glide.time > 0.001) {
-          subOsc.frequency.exponentialRampToValueAtTime(targetFreq * subMult, now + p.glide.time);
+        subOsc.detune.setValueAtTime(shiftCents, now);
+        if (this.pads.laser) {
+          subOsc.detune.linearRampToValueAtTime(shiftCents - 2400, now + 0.16);
         }
 
-        const subGain = this.ctx.createGain();
-        subGain.gain.value = p.osc.subLevel * 0.75;
+        configurePitch(subOsc, subMult);
+
+        const subGain = ctx.createGain();
+        subGain.gain.value = p.osc.subLevel * 0.85;
         subOsc.connect(subGain);
-        subGain.connect(filter);
+        subGain.connect(ampEnv);
         subOsc.start(now);
-        oscNodes.push(subOsc);
+        oscItems.push({ osc: subOsc, baseDetune: 0, extraGain: subGain });
       }
 
-      filter.connect(amp);
-      amp.connect(this.nodes.voiceBus);
-
-      this.voices.push({
+      const voice = {
         midi: midiNote,
         released: false,
-        oscNodes,
-        filter,
-        amp,
-        lfo,
-        lfoFilterGain,
-        lfoPitchGain
-      });
+        ampEnv,
+        oscItems
+      };
+
+      // Automatic node disconnection & cleanup as soon as primary oscillator stops
+      oscItems[0].osc.onended = () => {
+        this._disconnectVoiceNodes(voice);
+        const idx = this.voices.indexOf(voice);
+        if (idx !== -1) this.voices.splice(idx, 1);
+      };
+
+      this.voices.push(voice);
     }
 
-    noteOff(midiNote) {
+    noteOff(midiNote, immediate = false) {
       if (!this.ctx) return;
       const now = this.ctx.currentTime;
-      const rel = Math.max(0.015, this.patch.ampEnv.release);
+      const rel = immediate ? 0.008 : Math.max(0.015, this.patch.ampEnv.release);
 
-      for (const v of this.voices) {
+      for (let i = this.voices.length - 1; i >= 0; i--) {
+        const v = this.voices[i];
         if (v.midi === midiNote && !v.released) {
           v.released = true;
-          v.amp.gain.cancelScheduledValues(now);
-          v.amp.gain.setValueAtTime(Math.max(0.0001, v.amp.gain.value), now);
-          v.amp.gain.exponentialRampToValueAtTime(0.0001, now + rel);
+          v.ampEnv.gain.cancelScheduledValues(now);
+          v.ampEnv.gain.setValueAtTime(Math.max(0.0001, v.ampEnv.gain.value), now);
+          v.ampEnv.gain.exponentialRampToValueAtTime(0.00001, now + rel);
 
-          v.filter.frequency.cancelScheduledValues(now);
-          v.filter.frequency.setValueAtTime(Math.max(25, v.filter.frequency.value), now);
-          v.filter.frequency.exponentialRampToValueAtTime(
-            Math.max(25, this.patch.filter.cutoff),
-            now + this.patch.filterEnv.release
-          );
-
-          const stopAt = now + rel + 0.04;
-          v.oscNodes.forEach((o) => {
-            try { o.stop(stopAt); } catch (_) {}
-          });
-          try { v.lfo.stop(stopAt); } catch (_) {}
-
-          setTimeout(() => {
-            this.voices = this.voices.filter((item) => item !== v);
-          }, (rel + 0.06) * 1000);
+          const stopTime = now + rel + 0.01;
+          for (const item of v.oscItems) {
+            try { item.osc.stop(stopTime); } catch (_) {}
+          }
         }
       }
     }
 
-    _killVoiceImmediate(v) {
-      if (!this.ctx) return;
-      const now = this.ctx.currentTime;
+    _stealVoice(voice, now) {
+      if (!voice || !this.ctx) return;
+      voice.released = true;
       try {
-        v.amp.gain.cancelScheduledValues(now);
-        v.amp.gain.setTargetAtTime(0.0001, now, 0.008);
-        v.oscNodes.forEach((o) => o.stop(now + 0.03));
-        v.lfo.stop(now + 0.03);
-      } catch (_) {}
+        voice.ampEnv.gain.cancelScheduledValues(now);
+        voice.ampEnv.gain.setValueAtTime(Math.max(0.0001, voice.ampEnv.gain.value), now);
+        voice.ampEnv.gain.linearRampToValueAtTime(0.00001, now + 0.005);
+        for (const item of voice.oscItems) {
+          item.osc.stop(now + 0.006);
+        }
+      } catch (_) {
+        this._disconnectVoiceNodes(voice);
+      }
+    }
+
+    _disconnectVoiceNodes(voice) {
+      if (!voice) return;
+      for (const item of voice.oscItems) {
+        try { item.osc.disconnect(); } catch (_) {}
+        if (item.extraGain) {
+          try { item.extraGain.disconnect(); } catch (_) {}
+        }
+      }
+      try { voice.ampEnv.disconnect(); } catch (_) {}
     }
 
     panic() {
       if (!this.ctx) return;
-      this.voices.forEach((v) => this._killVoiceImmediate(v));
-      this.voices = [];
+      const now = this.ctx.currentTime;
+      while (this.voices.length > 0) {
+        this._stealVoice(this.voices.pop(), now);
+      }
+      this.lastFreq = null;
     }
 
     getActiveVoiceCount() {
