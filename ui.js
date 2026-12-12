@@ -71,6 +71,173 @@
     return raw;
   }
 
+  /* ==================== GRAPHICAL WAVEFORM RENDERERS ==================== */
+  function evalWaveSample(type, phase01) {
+    const p = ((phase01 % 1) + 1) % 1;
+    switch (type) {
+      case "square":
+        return p < 0.5 ? 0.85 : -0.85;
+      case "triangle":
+        return p < 0.25
+          ? p * 4
+          : p < 0.75
+          ? 2 - p * 4
+          : p * 4 - 4;
+      case "sawtooth":
+        return 2 * p - 1;
+      case "sine":
+      default:
+        return Math.sin(p * Math.PI * 2);
+    }
+  }
+
+  function drawGrid(ctx2d, w, h) {
+    ctx2d.clearRect(0, 0, w, h);
+
+    // Subtle vertical & horizontal Y2K grid
+    ctx2d.strokeStyle = "rgba(0, 240, 255, 0.08)";
+    ctx2d.lineWidth = 1;
+    for (let gx = 1; gx < 4; gx++) {
+      const x = (w / 4) * gx;
+      ctx2d.beginPath();
+      ctx2d.moveTo(x, 0);
+      ctx2d.lineTo(x, h);
+      ctx2d.stroke();
+    }
+
+    // Center 0V axis
+    ctx2d.strokeStyle = "rgba(255, 255, 255, 0.14)";
+    ctx2d.beginPath();
+    ctx2d.moveTo(0, h / 2);
+    ctx2d.lineTo(w, h / 2);
+    ctx2d.stroke();
+  }
+
+  function renderOscWaveformPreview() {
+    const canvas = document.getElementById("oscWaveCanvas");
+    if (!canvas) return;
+    const ctx2d = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    const osc = engine.patch.osc;
+
+    drawGrid(ctx2d, w, h);
+
+    const cycles = 2;
+    const padY = 6;
+    const amp = (h / 2) - padY;
+
+    // 1. Sub Oscillator trace (1 octave lower -> half frequency = 1 cycle, scaled by subLevel)
+    if (osc.subLevel > 0.01) {
+      ctx2d.save();
+      ctx2d.strokeStyle = "rgba(255, 42, 133, 0.85)";
+      ctx2d.lineWidth = 1.6;
+      ctx2d.setLineDash([4, 3]);
+      ctx2d.beginPath();
+      for (let x = 0; x <= w; x++) {
+        const phase = (x / w) * (cycles * 0.5);
+        const sample = evalWaveSample(osc.subWaveform, phase) * osc.subLevel;
+        const y = h / 2 - sample * amp;
+        if (x === 0) ctx2d.moveTo(x, y);
+        else ctx2d.lineTo(x, y);
+      }
+      ctx2d.stroke();
+      ctx2d.restore();
+    }
+
+    // 2. Unison detuned ghost traces (visualizes unisonVoices + unisonDetune)
+    const voices = Math.max(1, Math.min(5, Math.round(osc.unisonVoices)));
+    if (voices > 1) {
+      const spread = (osc.unisonDetune / 100) * 0.22;
+      ctx2d.strokeStyle = "rgba(0, 240, 255, 0.28)";
+      ctx2d.lineWidth = 1.1;
+      for (let v = 0; v < voices; v++) {
+        const normPos = (v / (voices - 1)) * 2 - 1;
+        if (Math.abs(normPos) < 0.01) continue;
+        const phaseOffset = normPos * spread;
+        ctx2d.beginPath();
+        for (let x = 0; x <= w; x++) {
+          const phase = (x / w) * cycles + phaseOffset;
+          const sample = evalWaveSample(osc.waveform, phase);
+          const y = h / 2 - sample * amp * 0.92;
+          if (x === 0) ctx2d.moveTo(x, y);
+          else ctx2d.lineTo(x, y);
+        }
+        ctx2d.stroke();
+      }
+    }
+
+    // 3. Primary Oscillator Waveform trace
+    ctx2d.strokeStyle = "#00f0ff";
+    ctx2d.lineWidth = 2.2;
+    ctx2d.shadowColor = "rgba(0, 240, 255, 0.65)";
+    ctx2d.shadowBlur = 6;
+    ctx2d.beginPath();
+    for (let x = 0; x <= w; x++) {
+      const phase = (x / w) * cycles;
+      const sample = evalWaveSample(osc.waveform, phase);
+      const y = h / 2 - sample * amp;
+      if (x === 0) ctx2d.moveTo(x, y);
+      else ctx2d.lineTo(x, y);
+    }
+    ctx2d.stroke();
+    ctx2d.shadowBlur = 0;
+
+    // Update legend text
+    const oscLabel = document.getElementById("oscWaveLabel");
+    const subLabel = document.getElementById("subWaveLabel");
+    if (oscLabel) {
+      oscLabel.textContent = `OSC: ${osc.waveform.toUpperCase()} (${voices}v)`;
+    }
+    if (subLabel) {
+      subLabel.textContent = `SUB: ${osc.subWaveform.toUpperCase()} (${Math.round(osc.subLevel * 100)}%)`;
+    }
+  }
+
+  function renderLfoWaveformPreview() {
+    const canvas = document.getElementById("lfoWaveCanvas");
+    if (!canvas) return;
+    const ctx2d = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    const lfo = engine.patch.lfo;
+
+    drawGrid(ctx2d, w, h);
+
+    const cycles = 2;
+    const amp = (h / 2) - 5;
+
+    ctx2d.strokeStyle = "#b8ff00";
+    ctx2d.lineWidth = 2;
+    ctx2d.shadowColor = "rgba(184, 255, 0, 0.55)";
+    ctx2d.shadowBlur = 5;
+    ctx2d.beginPath();
+    for (let x = 0; x <= w; x++) {
+      const phase = (x / w) * cycles;
+      const sample = evalWaveSample(lfo.shape, phase);
+      const y = h / 2 - sample * amp;
+      if (x === 0) ctx2d.moveTo(x, y);
+      else ctx2d.lineTo(x, y);
+    }
+    ctx2d.stroke();
+    ctx2d.shadowBlur = 0;
+
+    const lfoLabel = document.getElementById("lfoWaveLabel");
+    if (lfoLabel) {
+      lfoLabel.textContent = `LFO: ${lfo.shape.toUpperCase()} • ${Number(lfo.rate).toFixed(1)}Hz`;
+    }
+  }
+
+  function renderWavePreviews() {
+    renderOscWaveformPreview();
+    renderLfoWaveformPreview();
+  }
+
+  function clearStuckNotes() {
+    heldComputerKeys.clear();
+    document.querySelectorAll(".key-white, .key-black").forEach((k) => k.classList.remove("active"));
+  }
+
   function syncUIFromPatch() {
     // Sync all rotary knobs
     document.querySelectorAll(".knob-control[data-param]").forEach((el) => {
@@ -103,6 +270,9 @@
       const val = getNestedValue(engine.patch, chk.dataset.param);
       chk.checked = Boolean(val);
     });
+
+    // Refresh graphical waveform canvases
+    renderWavePreviews();
   }
 
   function setupKnobs() {
@@ -133,6 +303,9 @@
 
       el.addEventListener("pointerdown", (e) => {
         e.preventDefault();
+        if (document.activeElement && document.activeElement.blur) {
+          document.activeElement.blur();
+        }
         startY = e.clientY;
         const curVal = getNestedValue(engine.patch, path);
         startNorm = valueToNorm(curVal, min, max, curve);
@@ -162,14 +335,40 @@
     document.querySelectorAll("select[data-param]").forEach((sel) => {
       sel.addEventListener("change", () => {
         engine.setParameter(sel.dataset.param, sel.value);
+        sel.blur(); // Prevent select from stealing QWERTY keyboard focus
+        renderWavePreviews();
       });
     });
 
     document.querySelectorAll("input[type='checkbox'][data-param]").forEach((chk) => {
       chk.addEventListener("change", () => {
         engine.setParameter(chk.dataset.param, chk.checked);
+        chk.blur();
       });
     });
+
+    // Interactive click-to-cycle on graphical waveform canvases
+    const oscCanvas = document.getElementById("oscWaveCanvas");
+    if (oscCanvas) {
+      const oscWaves = ["sawtooth", "square", "triangle", "sine"];
+      oscCanvas.addEventListener("click", () => {
+        const idx = oscWaves.indexOf(engine.patch.osc.waveform);
+        const next = oscWaves[(idx + 1) % oscWaves.length];
+        engine.setParameter("osc.waveform", next);
+        syncUIFromPatch();
+      });
+    }
+
+    const lfoCanvas = document.getElementById("lfoWaveCanvas");
+    if (lfoCanvas) {
+      const lfoShapes = ["sine", "triangle", "square", "sawtooth"];
+      lfoCanvas.addEventListener("click", () => {
+        const idx = lfoShapes.indexOf(engine.patch.lfo.shape);
+        const next = lfoShapes[(idx + 1) % lfoShapes.length];
+        engine.setParameter("lfo.shape", next);
+        syncUIFromPatch();
+      });
+    }
   }
 
   function setupPresetsAndModes() {
@@ -183,7 +382,9 @@
 
     presetSelect.addEventListener("change", () => {
       currentPresetKey = presetSelect.value;
+      presetSelect.blur(); // Release focus immediately so QWERTY keyboard keeps working
       engine.panic();
+      clearStuckNotes();
       engine.loadPatch(clonePatch(currentPresetKey));
       syncUIFromPatch();
     });
@@ -194,22 +395,28 @@
     const advPanel = document.getElementById("advPanel");
 
     easyBtn.addEventListener("click", () => {
+      easyBtn.blur();
       easyBtn.classList.add("active");
       advBtn.classList.remove("active");
       easyPanel.classList.remove("hidden");
       advPanel.classList.add("hidden");
+      syncUIFromPatch();
     });
 
     advBtn.addEventListener("click", () => {
+      advBtn.blur();
       advBtn.classList.add("active");
       easyBtn.classList.remove("active");
       advPanel.classList.remove("hidden");
       easyPanel.classList.add("hidden");
+      syncUIFromPatch();
     });
 
-    document.getElementById("panicBtn").addEventListener("click", () => {
+    const panicBtn = document.getElementById("panicBtn");
+    panicBtn.addEventListener("click", () => {
+      panicBtn.blur();
       engine.panic();
-      document.querySelectorAll(".key-white, .key-black").forEach((k) => k.classList.remove("active"));
+      clearStuckNotes();
     });
   }
 
@@ -239,23 +446,35 @@
     };
 
     let mouseDown = false;
-    window.addEventListener("pointerup", () => { mouseDown = false; });
+    const stopMouseSlide = () => { mouseDown = false; };
+    window.addEventListener("pointerup", stopMouseSlide);
+    window.addEventListener("pointercancel", stopMouseSlide);
 
     const bindKeyEvents = (el, semi) => {
       const triggerOn = () => {
+        if (el.dataset.activeMidi) return;
         const midi = (baseOctave + 1) * 12 + semi;
         el.dataset.activeMidi = String(midi);
         el.classList.add("active");
         engine.noteOn(midi, 0.88);
       };
       const triggerOff = () => {
-        const midi = Number(el.dataset.activeMidi);
+        const rawMidi = el.dataset.activeMidi;
+        delete el.dataset.activeMidi;
         el.classList.remove("active");
-        if (!Number.isNaN(midi)) engine.noteOff(midi);
+        if (rawMidi !== undefined) {
+          engine.noteOff(Number(rawMidi));
+        }
       };
 
       el.addEventListener("pointerdown", (e) => {
         e.preventDefault();
+        if (document.activeElement && document.activeElement.blur) {
+          document.activeElement.blur();
+        }
+        if (el.hasPointerCapture && el.hasPointerCapture(e.pointerId)) {
+          el.releasePointerCapture(e.pointerId);
+        }
         mouseDown = true;
         triggerOn();
       });
@@ -266,6 +485,7 @@
         if (mouseDown) triggerOff();
       });
       el.addEventListener("pointerup", triggerOff);
+      el.addEventListener("pointercancel", triggerOff);
     };
 
     whiteSemitones.forEach((semi) => {
@@ -293,24 +513,43 @@
     const updateOctave = (delta) => {
       baseOctave = Math.max(1, Math.min(6, baseOctave + delta));
       octDisplay.textContent = `OCT ${baseOctave}`;
+      engine.panic();
+      clearStuckNotes();
     };
 
-    document.getElementById("octaveDownBtn").addEventListener("click", () => updateOctave(-1));
-    document.getElementById("octaveUpBtn").addEventListener("click", () => updateOctave(1));
+    const downBtn = document.getElementById("octaveDownBtn");
+    const upBtn = document.getElementById("octaveUpBtn");
+    downBtn.addEventListener("click", () => { downBtn.blur(); updateOctave(-1); });
+    upBtn.addEventListener("click", () => { upBtn.blur(); updateOctave(1); });
+
+    // Prevent stuck keys if browser window loses focus
+    window.addEventListener("blur", () => {
+      engine.panic();
+      clearStuckNotes();
+    });
 
     window.addEventListener("keydown", (e) => {
-      if (e.repeat || e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+      if (e.repeat) return;
+      const isTextInput =
+        e.target.tagName === "TEXTAREA" ||
+        (e.target.tagName === "INPUT" && e.target.type !== "checkbox");
+      if (isTextInput) return;
 
       if (e.code === "KeyZ") {
+        e.preventDefault();
         updateOctave(-1);
         return;
       }
       if (e.code === "KeyX") {
+        e.preventDefault();
         updateOctave(1);
         return;
       }
 
-      if (e.code in KEY_TO_SEMITONE && !heldComputerKeys.has(e.code)) {
+      if (e.code in KEY_TO_SEMITONE) {
+        e.preventDefault(); // Prevents <select> or <button> focus from hijacking notes
+        if (heldComputerKeys.has(e.code)) return;
+
         heldComputerKeys.add(e.code);
         const semi = KEY_TO_SEMITONE[e.code];
         const midi = (baseOctave + 1) * 12 + semi;
