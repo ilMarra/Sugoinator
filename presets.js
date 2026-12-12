@@ -1,239 +1,229 @@
 /**
- * SUGOINATOR - Patch & Preset Bank (Pure JSON-serializable state)
- * Zero DOM or Web Audio dependencies for seamless C++ / JUCE StateTree mapping.
+ * SUGOINATOR v2.0 — Factory Presets (Pure JSON State, Zero DOM/WebAudio)
+ * 5 Digicore / Hyperpop / Kawaii factory patches calibrated for instant "apri e boom".
  */
 (function (global) {
   "use strict";
 
   const PRESETS = {
-    pluck: {
-      name: "Hyper Pluck",
+    kawaiiPluck: {
+      name: "KAWAII PLUCK",
       category: "Pluck",
       mono: false,
       macros: {
         vibe: 0.45,
-        crush: 0.20,
-        filter: 0.65,
-        glide: 0.08,
-        space: 0.40
+        crush: 0.14,
+        filter: 0.68,
+        glide: 0.06,
+        space: 0.46
       },
       osc: {
         waveform: "sawtooth",
         unisonVoices: 3,
-        unisonDetune: 28,
-        stereoSpread: 0.75,
-        subLevel: 0.35,
-        subOctave: -1,
-        subWaveform: "sine",
-        pitchEnvAmt: 12,
-        pitchEnvDecay: 0.04
+        unisonDetune: 24,
+        subLevel: 0.42,
+        subOctave: 0,
+        subWaveform: "triangle",
+        pitchEnvAmt: 24,
+        pitchEnvDecay: 0.025
       },
-      glide: { time: 0.025 },
-      ampEnv: { attack: 0.003, decay: 0.26, sustain: 0.08, release: 0.22 },
-      filter: { type: "lowpass", cutoff: 2600, resonance: 4.5 },
-      filterEnv: { amount: 6200, attack: 0.002, decay: 0.19, sustain: 0.05, release: 0.20 },
+      glide: { time: 0.015 },
+      ampEnv: { attack: 0.002, decay: 0.24, sustain: 0.06, release: 0.22 },
+      filter: { type: "lowpass", cutoff: 2600, resonance: 4.4 },
+      filterEnv: { amount: 6800, decay: 0.17 },
       lfo: { shape: "sine", rate: 5.0, filterDepth: 0, pitchDepth: 0 },
       fx: {
-        crushBits: 10,
-        crushRate: 4,
-        crushMix: 0.18,
-        driveAmount: 0.25,
+        crushBits: 12,
+        crushMix: 0.12,
+        driveAmount: 0.24,
         driveType: "soft",
-        driveMix: 0.20,
+        driveMix: 0.18,
+        airBoost: 9.5,
+        haasMs: 10,
         glitchRate: 16,
         glitchMix: 0.0,
         delayTime: 0.24,
         delayFeedback: 0.38,
-        delayMix: 0.30,
-        reverbDecay: 1.7,
-        reverbMix: 0.24
+        delayMix: 0.34
       },
       master: { volume: 0.78 }
     },
 
-    lead: {
-      name: "Kawaii Supersaw Lead",
+    hyperLead: {
+      name: "HYPER LEAD",
       category: "Lead",
       mono: false,
       macros: {
-        vibe: 0.72,
-        crush: 0.18,
-        filter: 0.82,
+        vibe: 0.78,
+        crush: 0.42,
+        filter: 0.84,
         glide: 0.28,
-        space: 0.48
+        space: 0.44
       },
       osc: {
         waveform: "sawtooth",
-        unisonVoices: 5,
-        unisonDetune: 48,
-        stereoSpread: 0.90,
-        subLevel: 0.45,
+        unisonVoices: 4,
+        unisonDetune: 46,
+        subLevel: 0.40,
         subOctave: -1,
         subWaveform: "square",
-        pitchEnvAmt: 2,
-        pitchEnvDecay: 0.03
+        pitchEnvAmt: 4,
+        pitchEnvDecay: 0.020
       },
-      glide: { time: 0.09 },
-      ampEnv: { attack: 0.012, decay: 0.35, sustain: 0.85, release: 0.30 },
-      filter: { type: "lowpass", cutoff: 7800, resonance: 3.2 },
-      filterEnv: { amount: 3400, attack: 0.015, decay: 0.28, sustain: 0.45, release: 0.30 },
-      lfo: { shape: "sine", rate: 5.5, filterDepth: 120, pitchDepth: 8 },
+      glide: { time: 0.085 },
+      ampEnv: { attack: 0.008, decay: 0.32, sustain: 0.88, release: 0.28 },
+      filter: { type: "lowpass", cutoff: 8400, resonance: 3.4 },
+      filterEnv: { amount: 3600, decay: 0.24 },
+      lfo: { shape: "sine", rate: 5.8, filterDepth: 140, pitchDepth: 9 },
       fx: {
-        crushBits: 12,
-        crushRate: 2,
-        crushMix: 0.12,
-        driveAmount: 0.35,
-        driveType: "soft",
-        driveMix: 0.28,
+        crushBits: 11,
+        crushMix: 0.16,
+        driveAmount: 0.58,
+        driveType: "hard",
+        driveMix: 0.44,
+        airBoost: 7.5,
+        haasMs: 10,
         glitchRate: 24,
         glitchMix: 0.0,
         delayTime: 0.27,
-        delayFeedback: 0.35,
-        delayMix: 0.28,
-        reverbDecay: 2.1,
-        reverbMix: 0.32
+        delayFeedback: 0.36,
+        delayMix: 0.30
       },
       master: { volume: 0.76 }
     },
 
-    bass808: {
-      name: "808 Sub Nuker",
-      category: "Sub/808 Bass",
+    blown808: {
+      name: "BLOWN 808",
+      category: "808 Bass",
       mono: true,
       macros: {
-        vibe: 0.15,
-        crush: 0.58,
+        vibe: 0.10,
+        crush: 0.72,
         filter: 0.34,
-        glide: 0.35,
-        space: 0.08
+        glide: 0.32,
+        space: 0.05
       },
       osc: {
         waveform: "sine",
         unisonVoices: 1,
-        unisonDetune: 8,
-        stereoSpread: 0.15,
-        subLevel: 0.65,
+        unisonDetune: 0,
+        subLevel: 0.68,
         subOctave: -1,
         subWaveform: "triangle",
         pitchEnvAmt: 24,
-        pitchEnvDecay: 0.065
+        pitchEnvDecay: 0.052
       },
-      glide: { time: 0.11 },
-      ampEnv: { attack: 0.004, decay: 0.75, sustain: 0.65, release: 0.28 },
-      filter: { type: "lowpass", cutoff: 620, resonance: 5.2 },
-      filterEnv: { amount: 1400, attack: 0.005, decay: 0.22, sustain: 0.15, release: 0.20 },
+      glide: { time: 0.095 },
+      ampEnv: { attack: 0.003, decay: 0.78, sustain: 0.68, release: 0.25 },
+      filter: { type: "lowpass", cutoff: 580, resonance: 5.0 },
+      filterEnv: { amount: 1500, decay: 0.20 },
       lfo: { shape: "sine", rate: 2.0, filterDepth: 0, pitchDepth: 0 },
       fx: {
-        crushBits: 7,
-        crushRate: 6,
-        crushMix: 0.26,
-        driveAmount: 0.78,
+        crushBits: 8,
+        crushMix: 0.24,
+        driveAmount: 0.85,
         driveType: "fold",
-        driveMix: 0.65,
+        driveMix: 0.70,
+        airBoost: 2.5,
+        haasMs: 0,
         glitchRate: 16,
         glitchMix: 0.0,
         delayTime: 0.18,
-        delayFeedback: 0.15,
-        delayMix: 0.04,
-        reverbDecay: 0.9,
-        reverbMix: 0.06
+        delayFeedback: 0.12,
+        delayMix: 0.04
       },
       master: { volume: 0.80 }
     },
 
-    glitchPad: {
-      name: "Digicore Glitch Pad",
-      category: "Glitch Pad",
-      mono: false,
-      macros: {
-        vibe: 0.85,
-        crush: 0.35,
-        filter: 0.55,
-        glide: 0.20,
-        space: 0.78
-      },
-      osc: {
-        waveform: "sawtooth",
-        unisonVoices: 5,
-        unisonDetune: 58,
-        stereoSpread: 1.0,
-        subLevel: 0.30,
-        subOctave: -1,
-        subWaveform: "sine",
-        pitchEnvAmt: 0,
-        pitchEnvDecay: 0.05
-      },
-      glide: { time: 0.07 },
-      ampEnv: { attack: 0.38, decay: 0.65, sustain: 0.82, release: 0.95 },
-      filter: { type: "lowpass", cutoff: 2100, resonance: 4.8 },
-      filterEnv: { amount: 2600, attack: 0.45, decay: 0.70, sustain: 0.40, release: 0.80 },
-      lfo: { shape: "triangle", rate: 3.2, filterDepth: 950, pitchDepth: 12 },
-      fx: {
-        crushBits: 8,
-        crushRate: 7,
-        crushMix: 0.28,
-        driveAmount: 0.30,
-        driveType: "soft",
-        driveMix: 0.22,
-        glitchRate: 18,
-        glitchMix: 0.55,
-        delayTime: 0.33,
-        delayFeedback: 0.48,
-        delayMix: 0.42,
-        reverbDecay: 3.6,
-        reverbMix: 0.56
-      },
-      master: { volume: 0.75 }
-    },
-
-    bell: {
-      name: "Y2K Crystal Bell",
+    animeBell: {
+      name: "ANIME BELL",
       category: "Bell",
       mono: false,
       macros: {
-        vibe: 0.50,
-        crush: 0.25,
-        filter: 0.86,
+        vibe: 0.52,
+        crush: 0.18,
+        filter: 0.88,
         glide: 0.0,
-        space: 0.65
+        space: 0.68
       },
       osc: {
         waveform: "triangle",
         unisonVoices: 3,
-        unisonDetune: 22,
-        stereoSpread: 0.85,
-        subLevel: 0.20,
-        subOctave: -2,
-        subWaveform: "square",
-        pitchEnvAmt: 7,
-        pitchEnvDecay: 0.018
+        unisonDetune: 18,
+        subLevel: 0.36,
+        subOctave: 2,
+        subWaveform: "sine",
+        pitchEnvAmt: 12,
+        pitchEnvDecay: 0.015
       },
       glide: { time: 0.0 },
-      ampEnv: { attack: 0.002, decay: 0.85, sustain: 0.05, release: 0.75 },
-      filter: { type: "lowpass", cutoff: 9500, resonance: 6.5 },
-      filterEnv: { amount: 4500, attack: 0.001, decay: 0.40, sustain: 0.10, release: 0.50 },
-      lfo: { shape: "sine", rate: 6.5, filterDepth: 280, pitchDepth: 6 },
+      ampEnv: { attack: 0.002, decay: 0.95, sustain: 0.04, release: 1.15 },
+      filter: { type: "lowpass", cutoff: 10500, resonance: 6.2 },
+      filterEnv: { amount: 4800, decay: 0.36 },
+      lfo: { shape: "sine", rate: 6.4, filterDepth: 260, pitchDepth: 7 },
       fx: {
-        crushBits: 9,
-        crushRate: 5,
-        crushMix: 0.22,
-        driveAmount: 0.18,
+        crushBits: 10,
+        crushMix: 0.16,
+        driveAmount: 0.20,
         driveType: "soft",
-        driveMix: 0.15,
+        driveMix: 0.14,
+        airBoost: 10.5,
+        haasMs: 10,
         glitchRate: 32,
         glitchMix: 0.0,
-        delayTime: 0.29,
-        delayFeedback: 0.45,
-        delayMix: 0.40,
-        reverbDecay: 2.9,
-        reverbMix: 0.46
+        delayTime: 0.28,
+        delayFeedback: 0.48,
+        delayMix: 0.44
       },
       master: { volume: 0.76 }
+    },
+
+    glitchPad: {
+      name: "GLITCH PAD",
+      category: "Pad",
+      mono: false,
+      macros: {
+        vibe: 0.82,
+        crush: 0.26,
+        filter: 0.56,
+        glide: 0.18,
+        space: 0.76
+      },
+      osc: {
+        waveform: "sawtooth",
+        unisonVoices: 4,
+        unisonDetune: 54,
+        subLevel: 0.32,
+        subOctave: 1,
+        subWaveform: "triangle",
+        pitchEnvAmt: 0,
+        pitchEnvDecay: 0.040
+      },
+      glide: { time: 0.06 },
+      ampEnv: { attack: 0.32, decay: 0.65, sustain: 0.85, release: 0.95 },
+      filter: { type: "lowpass", cutoff: 2100, resonance: 4.8 },
+      filterEnv: { amount: 2400, decay: 0.65 },
+      lfo: { shape: "triangle", rate: 3.4, filterDepth: 1350, pitchDepth: 11 },
+      fx: {
+        crushBits: 9,
+        crushMix: 0.22,
+        driveAmount: 0.28,
+        driveType: "soft",
+        driveMix: 0.20,
+        airBoost: 11.0,
+        haasMs: 10,
+        glitchRate: 16,
+        glitchMix: 0.0,
+        delayTime: 0.32,
+        delayFeedback: 0.48,
+        delayMix: 0.44
+      },
+      master: { volume: 0.75 }
     }
   };
 
   function clonePatch(key) {
-    const src = PRESETS[key] || PRESETS.pluck;
+    const src = PRESETS[key] || PRESETS.kawaiiPluck;
     return JSON.parse(JSON.stringify(src));
   }
 
